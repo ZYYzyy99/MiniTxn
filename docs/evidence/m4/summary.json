@@ -1,0 +1,452 @@
+[
+  {
+    "scenario": "S1",
+    "request_id": "m4-s1-all-yes",
+    "tx_id": "1918c76d68e4414b8b528e6b1014ff4a",
+    "pids": {
+      "coordinator": 65165,
+      "participant-a": 65205,
+      "participant-b": 65227
+    },
+    "passed": true,
+    "txn_cli": {
+      "txId": "1918c76d68e4414b8b528e6b1014ff4a",
+      "decision": "DECISION_COMMIT",
+      "completed": true,
+      "status": "COMMITTED",
+      "votes": {
+        "participant-b": "VOTE_YES",
+        "participant-a": "VOTE_YES"
+      },
+      "acknowledgements": [
+        "participant-a",
+        "participant-b"
+      ]
+    },
+    "balances": {
+      "alice": 800,
+      "bob": 700
+    },
+    "local_states": {
+      "participant-a": {
+        "state": "LOCAL_COMMITTED",
+        "applied": true
+      },
+      "participant-b": {
+        "state": "LOCAL_COMMITTED",
+        "applied": true
+      }
+    },
+    "coord_votes": {
+      "participant-a": "YES",
+      "participant-b": "YES"
+    },
+    "coord_acks": {
+      "participant-a": "COMMIT",
+      "participant-b": "COMMIT"
+    },
+    "coord_events": [
+      [
+        "PREPARING",
+        ""
+      ],
+      [
+        "VOTE_YES",
+        "participant-a"
+      ],
+      [
+        "VOTE_YES",
+        "participant-b"
+      ],
+      [
+        "DECIDED_COMMIT",
+        ""
+      ],
+      [
+        "ACK",
+        "participant-a"
+      ],
+      [
+        "ACK",
+        "participant-b"
+      ],
+      [
+        "DONE",
+        ""
+      ]
+    ],
+    "a_events": [
+      [
+        "PREPARED",
+        "alice"
+      ],
+      [
+        "COMMITTED",
+        ""
+      ]
+    ],
+    "b_events": [
+      [
+        "PREPARED",
+        "bob"
+      ],
+      [
+        "COMMITTED",
+        ""
+      ]
+    ]
+  },
+  {
+    "scenario": "S2",
+    "request_id": "m4-s2-b-rejects",
+    "tx_id": "691a1fa1cb6a4ee2af2b483184a766ba",
+    "pids": {
+      "coordinator": 65352,
+      "participant-a": 65374,
+      "participant-b": 65396
+    },
+    "passed": true,
+    "txn_cli": {
+      "txId": "691a1fa1cb6a4ee2af2b483184a766ba",
+      "decision": "DECISION_ABORT",
+      "completed": true,
+      "status": "ABORTED",
+      "reason": "participant-b: p_reject_prepare",
+      "votes": {
+        "participant-b": "VOTE_NO",
+        "participant-a": "VOTE_YES"
+      },
+      "acknowledgements": [
+        "participant-a",
+        "participant-b"
+      ]
+    },
+    "balances": {
+      "alice": 1000,
+      "bob": 500
+    },
+    "local_states": {
+      "participant-a": {
+        "state": "LOCAL_ABORTED",
+        "applied": false
+      },
+      "participant-b": {
+        "state": "LOCAL_ABORTED",
+        "applied": false
+      }
+    },
+    "coord_votes": {
+      "participant-a": "YES",
+      "participant-b": "NO"
+    },
+    "coord_acks": {
+      "participant-a": "ABORT",
+      "participant-b": "ABORT"
+    },
+    "coord_events": [
+      [
+        "PREPARING",
+        ""
+      ],
+      [
+        "VOTE_YES",
+        "participant-a"
+      ],
+      [
+        "VOTE_NO",
+        "participant-b"
+      ],
+      [
+        "DECIDED_ABORT",
+        "participant-b: p_reject_prepare"
+      ],
+      [
+        "ACK",
+        "participant-a"
+      ],
+      [
+        "ACK",
+        "participant-b"
+      ],
+      [
+        "DONE",
+        ""
+      ]
+    ],
+    "a_events": [
+      [
+        "PREPARED",
+        "alice"
+      ],
+      [
+        "ABORTED",
+        ""
+      ]
+    ],
+    "b_events": [
+      [
+        "VOTE_NO",
+        "p_reject_prepare"
+      ],
+      [
+        "ABORTED",
+        ""
+      ]
+    ]
+  },
+  {
+    "scenario": "S3",
+    "request_id": "m4-s3-a-crash-before-yes",
+    "tx_id": "5d9a0d0894d6474c9ff837740c189613",
+    "pids_before": {
+      "coordinator": 65501,
+      "participant-a": 65529,
+      "participant-b": 65551
+    },
+    "restarted_a_pid": 65593,
+    "crash_event": {
+      "event": "TEST_CRASH",
+      "node_id": "participant-a",
+      "point": "p_after_prepared_before_vote",
+      "tx_id": "5d9a0d0894d6474c9ff837740c189613"
+    },
+    "a_events_while_crashed": [
+      [
+        "PREPARED",
+        "alice"
+      ]
+    ],
+    "votes_while_crashed": {},
+    "coord_events_while_crashed": [
+      [
+        "PREPARING",
+        ""
+      ],
+      [
+        "DECIDED_ABORT",
+        "participant-a Prepare RPC: UNAVAILABLE"
+      ],
+      [
+        "ACK_PENDING",
+        "participant-a: UNAVAILABLE"
+      ],
+      [
+        "ACK",
+        "participant-b"
+      ]
+    ],
+    "passed": true,
+    "txn_cli": {
+      "txId": "5d9a0d0894d6474c9ff837740c189613",
+      "decision": "DECISION_ABORT",
+      "completed": true,
+      "status": "ABORTED",
+      "reason": "participant-a Prepare RPC: UNAVAILABLE",
+      "acknowledgements": [
+        "participant-a",
+        "participant-b"
+      ]
+    },
+    "balances": {
+      "alice": 1000,
+      "bob": 500
+    },
+    "local_states": {
+      "participant-a": {
+        "state": "LOCAL_ABORTED",
+        "applied": false
+      },
+      "participant-b": {
+        "state": "LOCAL_ABORTED",
+        "applied": false
+      }
+    },
+    "coord_votes": {},
+    "coord_acks": {
+      "participant-a": "ABORT",
+      "participant-b": "ABORT"
+    },
+    "coord_events": [
+      [
+        "PREPARING",
+        ""
+      ],
+      [
+        "DECIDED_ABORT",
+        "participant-a Prepare RPC: UNAVAILABLE"
+      ],
+      [
+        "ACK_PENDING",
+        "participant-a: UNAVAILABLE"
+      ],
+      [
+        "ACK",
+        "participant-b"
+      ],
+      [
+        "ACK",
+        "participant-a"
+      ],
+      [
+        "DONE",
+        ""
+      ]
+    ],
+    "a_events": [
+      [
+        "PREPARED",
+        "alice"
+      ],
+      [
+        "ABORTED",
+        ""
+      ]
+    ],
+    "b_events": [
+      [
+        "ABORTED",
+        "tombstone"
+      ]
+    ]
+  },
+  {
+    "scenario": "S4",
+    "request_id": "m4-s4-c-crash-before-decision",
+    "tx_id": "edd1aa4d843b407da179e3f6f3356f5d",
+    "pids_before": {
+      "coordinator": 65698,
+      "participant-a": 65720,
+      "participant-b": 65742
+    },
+    "restarted_a_pid": 65785,
+    "restarted_c_pid": 65807,
+    "crash_event": {
+      "event": "TEST_CRASH",
+      "node_id": "coordinator",
+      "point": "c_after_all_yes_before_decision",
+      "tx_id": "edd1aa4d843b407da179e3f6f3356f5d"
+    },
+    "coord_row_while_crashed": {
+      "tx_id": "edd1aa4d843b407da179e3f6f3356f5d",
+      "request_id": "m4-s4-c-crash-before-decision",
+      "decision": null,
+      "completed": 0
+    },
+    "coord_events_while_crashed": [
+      [
+        "PREPARING",
+        ""
+      ],
+      [
+        "VOTE_YES",
+        "participant-a"
+      ],
+      [
+        "VOTE_YES",
+        "participant-b"
+      ]
+    ],
+    "a_events_while_blocked": [
+      [
+        "PREPARED",
+        "alice"
+      ],
+      [
+        "BLOCKED",
+        "UNAVAILABLE"
+      ]
+    ],
+    "passed": true,
+    "txn_cli": {
+      "txId": "edd1aa4d843b407da179e3f6f3356f5d",
+      "decision": "DECISION_ABORT",
+      "completed": true,
+      "status": "ABORTED",
+      "reason": "coordinator restarted before recording a decision",
+      "votes": {
+        "participant-a": "VOTE_YES",
+        "participant-b": "VOTE_YES"
+      },
+      "acknowledgements": [
+        "participant-a",
+        "participant-b"
+      ]
+    },
+    "balances": {
+      "alice": 1000,
+      "bob": 500
+    },
+    "local_states": {
+      "participant-a": {
+        "state": "LOCAL_ABORTED",
+        "applied": false
+      },
+      "participant-b": {
+        "state": "LOCAL_ABORTED",
+        "applied": false
+      }
+    },
+    "coord_votes": {
+      "participant-a": "YES",
+      "participant-b": "YES"
+    },
+    "coord_acks": {
+      "participant-a": "ABORT",
+      "participant-b": "ABORT"
+    },
+    "coord_events": [
+      [
+        "PREPARING",
+        ""
+      ],
+      [
+        "VOTE_YES",
+        "participant-a"
+      ],
+      [
+        "VOTE_YES",
+        "participant-b"
+      ],
+      [
+        "DECIDED_ABORT",
+        "coordinator restarted before recording a decision"
+      ],
+      [
+        "ACK",
+        "participant-a"
+      ],
+      [
+        "ACK",
+        "participant-b"
+      ],
+      [
+        "DONE",
+        ""
+      ]
+    ],
+    "a_events": [
+      [
+        "PREPARED",
+        "alice"
+      ],
+      [
+        "BLOCKED",
+        "UNAVAILABLE"
+      ],
+      [
+        "ABORTED",
+        ""
+      ]
+    ],
+    "b_events": [
+      [
+        "PREPARED",
+        "bob"
+      ],
+      [
+        "ABORTED",
+        ""
+      ]
+    ]
+  }
+]

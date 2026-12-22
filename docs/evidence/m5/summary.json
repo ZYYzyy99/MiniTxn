@@ -1,0 +1,360 @@
+[
+  {
+    "scenario": "T10",
+    "request_id": "m5-t10-commit-midway",
+    "tx_id": "f6c4e134a534419e8c626da79ad35240",
+    "pids_before": {
+      "coordinator": 74294,
+      "participant-a": 74334,
+      "participant-b": 74356
+    },
+    "restarted_c_pid": 74399,
+    "restarted_a_pid": 74441,
+    "crash_event": {
+      "event": "TEST_CRASH",
+      "node_id": "coordinator",
+      "point": "c_after_first_commit_ack",
+      "tx_id": "f6c4e134a534419e8c626da79ad35240"
+    },
+    "coord_row_mid": {
+      "tx_id": "f6c4e134a534419e8c626da79ad35240",
+      "request_id": "m5-t10-commit-midway",
+      "decision": "COMMIT",
+      "completed": 0
+    },
+    "acks_mid": {
+      "participant-a": "COMMIT"
+    },
+    "coord_events_mid": [
+      [
+        "PREPARING",
+        ""
+      ],
+      [
+        "VOTE_YES",
+        "participant-a"
+      ],
+      [
+        "VOTE_YES",
+        "participant-b"
+      ],
+      [
+        "DECIDED_COMMIT",
+        ""
+      ],
+      [
+        "ACK",
+        "participant-a"
+      ]
+    ],
+    "mid_balances": {
+      "alice": 800,
+      "bob": 500
+    },
+    "mid_states": {
+      "participant-a": {
+        "state": "LOCAL_COMMITTED",
+        "reserved_by": ""
+      },
+      "participant-b": {
+        "state": "LOCAL_PREPARED",
+        "reserved_by": "f6c4e134a534419e8c626da79ad35240"
+      }
+    },
+    "passed": true,
+    "txn_cli": {
+      "txId": "f6c4e134a534419e8c626da79ad35240",
+      "decision": "DECISION_COMMIT",
+      "completed": true,
+      "status": "COMMITTED",
+      "votes": {
+        "participant-b": "VOTE_YES",
+        "participant-a": "VOTE_YES"
+      },
+      "acknowledgements": [
+        "participant-a",
+        "participant-b"
+      ]
+    },
+    "balances": {
+      "alice": 800,
+      "bob": 700
+    },
+    "local_states": {
+      "participant-a": {
+        "state": "LOCAL_COMMITTED",
+        "applied": true
+      },
+      "participant-b": {
+        "state": "LOCAL_COMMITTED",
+        "applied": true
+      }
+    },
+    "coord_votes": {
+      "participant-a": "YES",
+      "participant-b": "YES"
+    },
+    "coord_acks": {
+      "participant-a": "COMMIT",
+      "participant-b": "COMMIT"
+    },
+    "coord_events": [
+      [
+        "PREPARING",
+        ""
+      ],
+      [
+        "VOTE_YES",
+        "participant-a"
+      ],
+      [
+        "VOTE_YES",
+        "participant-b"
+      ],
+      [
+        "DECIDED_COMMIT",
+        ""
+      ],
+      [
+        "ACK",
+        "participant-a"
+      ],
+      [
+        "ACK",
+        "participant-b"
+      ],
+      [
+        "DONE",
+        ""
+      ]
+    ],
+    "a_events": [
+      [
+        "PREPARED",
+        "alice"
+      ],
+      [
+        "COMMITTED",
+        ""
+      ]
+    ],
+    "b_events": [
+      [
+        "PREPARED",
+        "bob"
+      ],
+      [
+        "COMMITTED",
+        ""
+      ]
+    ]
+  },
+  {
+    "scenario": "T11",
+    "request_id": "m5-t11-abort-midway",
+    "tx_id": "8d8703a610d449ba9318f939082e8333",
+    "pids_before": {
+      "coordinator": 74526,
+      "participant-a": 74548,
+      "participant-b": 74570
+    },
+    "c_pid_step2": 74612,
+    "c_pid_step3": 74640,
+    "restarted_a_pid": 74682,
+    "crash1": {
+      "event": "TEST_CRASH",
+      "node_id": "coordinator",
+      "point": "c_after_all_yes_before_decision",
+      "tx_id": "8d8703a610d449ba9318f939082e8333"
+    },
+    "crash2": {
+      "event": "TEST_CRASH",
+      "node_id": "coordinator",
+      "point": "c_after_first_abort_ack",
+      "tx_id": "8d8703a610d449ba9318f939082e8333"
+    },
+    "coord_row_mid": {
+      "tx_id": "8d8703a610d449ba9318f939082e8333",
+      "request_id": "m5-t11-abort-midway",
+      "decision": "ABORT",
+      "completed": 0
+    },
+    "acks_mid": {
+      "participant-a": "ABORT"
+    },
+    "coord_events_mid": [
+      [
+        "PREPARING",
+        ""
+      ],
+      [
+        "VOTE_YES",
+        "participant-a"
+      ],
+      [
+        "VOTE_YES",
+        "participant-b"
+      ],
+      [
+        "DECIDED_ABORT",
+        "coordinator restarted before recording a decision"
+      ],
+      [
+        "ACK",
+        "participant-a"
+      ]
+    ],
+    "mid_states": {
+      "participant-a": {
+        "state": "LOCAL_ABORTED",
+        "balance": 1000,
+        "reserved_by": ""
+      },
+      "participant-b": {
+        "state": "LOCAL_PREPARED",
+        "balance": 500,
+        "reserved_by": "8d8703a610d449ba9318f939082e8333"
+      }
+    },
+    "passed": true,
+    "txn_cli": {
+      "txId": "8d8703a610d449ba9318f939082e8333",
+      "decision": "DECISION_ABORT",
+      "completed": true,
+      "status": "ABORTED",
+      "reason": "coordinator restarted before recording a decision",
+      "votes": {
+        "participant-b": "VOTE_YES",
+        "participant-a": "VOTE_YES"
+      },
+      "acknowledgements": [
+        "participant-a",
+        "participant-b"
+      ]
+    },
+    "balances": {
+      "alice": 1000,
+      "bob": 500
+    },
+    "local_states": {
+      "participant-a": {
+        "state": "LOCAL_ABORTED",
+        "applied": false
+      },
+      "participant-b": {
+        "state": "LOCAL_ABORTED",
+        "applied": false
+      }
+    },
+    "coord_votes": {
+      "participant-a": "YES",
+      "participant-b": "YES"
+    },
+    "coord_acks": {
+      "participant-a": "ABORT",
+      "participant-b": "ABORT"
+    },
+    "coord_events": [
+      [
+        "PREPARING",
+        ""
+      ],
+      [
+        "VOTE_YES",
+        "participant-a"
+      ],
+      [
+        "VOTE_YES",
+        "participant-b"
+      ],
+      [
+        "DECIDED_ABORT",
+        "coordinator restarted before recording a decision"
+      ],
+      [
+        "ACK",
+        "participant-a"
+      ],
+      [
+        "ACK",
+        "participant-b"
+      ],
+      [
+        "DONE",
+        ""
+      ]
+    ],
+    "a_events": [
+      [
+        "PREPARED",
+        "alice"
+      ],
+      [
+        "ABORTED",
+        ""
+      ]
+    ],
+    "b_events": [
+      [
+        "PREPARED",
+        "bob"
+      ],
+      [
+        "ABORTED",
+        ""
+      ]
+    ]
+  },
+  {
+    "scenario": "T12",
+    "local_writes": {
+      "data_dir": "/home/yuanyuzheng/projects/MiniTxn/runs/m5-verify/t12_local_writes",
+      "initial_balances": {
+        "alice": 1000,
+        "bob": 500
+      },
+      "crash_exit_code": 86,
+      "crash_log": [
+        {
+          "event": "DEBIT_COMMITTED",
+          "account": "alice",
+          "balance": 800
+        },
+        {
+          "event": "TEST_CRASH",
+          "point": "after_debit_commit_before_credit"
+        }
+      ],
+      "after_restart_balances": {
+        "alice": 800,
+        "bob": 500
+      },
+      "total_after_restart": 1300
+    },
+    "twopc": {
+      "request_id": "m5-t12-2pc-compare",
+      "tx_id": "a21c0b1f5692401cb98565d13a856bcb",
+      "initial_balances": {
+        "alice": 1000,
+        "bob": 500
+      },
+      "crash_event": {
+        "event": "TEST_CRASH",
+        "node_id": "coordinator",
+        "point": "c_after_first_commit_ack",
+        "tx_id": "a21c0b1f5692401cb98565d13a856bcb"
+      },
+      "during_crash_balances": {
+        "alice": 800,
+        "bob": 500
+      },
+      "during_crash_completed": false,
+      "after_restart_balances": {
+        "alice": 800,
+        "bob": 700
+      },
+      "total_after_restart": 1500
+    },
+    "passed": true
+  }
+]

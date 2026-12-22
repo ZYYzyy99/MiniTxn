@@ -1,0 +1,20 @@
+[t10_commit_midway/logs/coordinator.log]
+{"event": "READY", "node_id": "coordinator", "pid": 74294, "address": "127.0.0.1:49425", "db": "/home/yuanyuzheng/projects/MiniTxn/runs/m5-verify/t10_commit_midway/data/coordinator.db"}
+{"event": "TEST_CRASH", "node_id": "coordinator", "point": "c_after_first_commit_ack", "tx_id": "f6c4e134a534419e8c626da79ad35240"}
+{"event": "READY", "node_id": "coordinator", "pid": 74399, "address": "127.0.0.1:49425", "db": "/home/yuanyuzheng/projects/MiniTxn/runs/m5-verify/t10_commit_midway/data/coordinator.db"}
+
+[t11_abort_midway/logs/coordinator.log]
+{"event": "READY", "node_id": "coordinator", "pid": 74526, "address": "127.0.0.1:43547", "db": "/home/yuanyuzheng/projects/MiniTxn/runs/m5-verify/t11_abort_midway/data/coordinator.db"}
+{"event": "TEST_CRASH", "node_id": "coordinator", "point": "c_after_all_yes_before_decision", "tx_id": "8d8703a610d449ba9318f939082e8333"}
+{"event": "READY", "node_id": "coordinator", "pid": 74612, "address": "127.0.0.1:43547", "db": "/home/yuanyuzheng/projects/MiniTxn/runs/m5-verify/t11_abort_midway/data/coordinator.db"}
+{"event": "TEST_CRASH", "node_id": "coordinator", "point": "c_after_first_abort_ack", "tx_id": "8d8703a610d449ba9318f939082e8333"}
+{"event": "READY", "node_id": "coordinator", "pid": 74640, "address": "127.0.0.1:43547", "db": "/home/yuanyuzheng/projects/MiniTxn/runs/m5-verify/t11_abort_midway/data/coordinator.db"}
+
+[t12_2pc/logs/coordinator.log]
+{"event": "READY", "node_id": "coordinator", "pid": 74771, "address": "127.0.0.1:42219", "db": "/home/yuanyuzheng/projects/MiniTxn/runs/m5-verify/t12_2pc/data/coordinator.db"}
+{"event": "TEST_CRASH", "node_id": "coordinator", "point": "c_after_first_commit_ack", "tx_id": "a21c0b1f5692401cb98565d13a856bcb"}
+{"event": "READY", "node_id": "coordinator", "pid": 74858, "address": "127.0.0.1:42219", "db": "/home/yuanyuzheng/projects/MiniTxn/runs/m5-verify/t12_2pc/data/coordinator.db"}
+
+[summary.json / T12 / local_writes.crash_log]
+{"event": "DEBIT_COMMITTED", "account": "alice", "balance": 800}
+{"event": "TEST_CRASH", "point": "after_debit_commit_before_credit"}

@@ -469,3 +469,87 @@ tests/unit/test_storage.py::test_restart_never_reseeds_existing_balance PASSED [
 - **预期与实际的逐项对照**：未落盘决定前崩溃边界、阻塞期间双侧持续持有预留并记录 `BLOCKED(UNAVAILABLE)`、以及协调者重启后落盘 `DECIDED_ABORT` 结束等待，全部与运行前预期逐项吻合。
 - **是否通过及判断依据**：**通过**（脚本退出码 `0`，`[PASS] S4_c_crash_before_decision`）。
 - **若有偏差，排查过程和复跑结果**：无偏差，一次通过。
+---
+
+## M5 加分项独立验证（T10 / T11 / T12）
+
+> 对应作业第九题 **加分项 7**（协调者在发送 `Commit`/`Abort` 过程中故障的细分场景：T10、T11）与 **加分项 6**（比较 2PC 与本地多次写操作在故障情况下的差异：T12）。
+> 验证脚本：`scripts/verify_m5_scenarios.py`；运行命令：`.venv/bin/python scripts/verify_m5_scenarios.py`；证据归档：`runs/m5-verify/summary.json` 及各场景独立 `logs/`、`data/`。
+
+### 终端一键运行实测输出
+```text
+$ .venv/bin/python scripts/verify_m5_scenarios.py
+[PASS] T10_commit_midway | request_id=m5-t10-commit-midway | tx_id=f6c4e134a534419e8c626da79ad35240 | mid={'alice': 800, 'bob': 500} -> final={'alice': 800, 'bob': 700} | completed=True
+[PASS] T11_abort_midway  | request_id=m5-t11-abort-midway | tx_id=8d8703a610d449ba9318f939082e8333 | mid_B=LOCAL_PREPARED -> final={'alice': 1000, 'bob': 500} | completed=True
+[PASS] T12_compare       | local_after={'alice': 800, 'bob': 500} (sum=1300) vs 2pc_mid={'alice': 800, 'bob': 500} -> 2pc_after={'alice': 800, 'bob': 700} (sum=1500)
+
+All 3 M5 scenarios (T10-T12) passed. Detailed evidence saved to: /home/yuanyuzheng/projects/MiniTxn/runs/m5-verify/summary.json
+```
+
+---
+
+### T10：协调者发送 `Commit` 途中崩溃（加分项 7）
+
+#### 运行前的设计
+- **触发条件与崩溃时序**：初始余额 `(1000, 500)`、转账 `200`（`request_id = m5-t10-commit-midway`）；给 `coordinator` 启用 `--test-failpoint c_after_first_commit_ack`，使协调者在持久化 `DECIDED_COMMIT` 并收到落盘 `participant-a` 的 `ACK` 之后、向 `participant-b` 发送 `Commit` 之前以退出码 `86` 硬退出。
+- **预期检查三要素**：
+  1. **崩溃前落盘内容**：`coordinator.db` 中 `decision = COMMIT, completed = 0`，`acknowledgements` 仅含 `participant-a`，`events` 停在 `[PREPARING, VOTE_YES(A), VOTE_YES(B), DECIDED_COMMIT, ACK(A)]`。
+  2. **停机窗口两侧状态**：A 已原子提交（`LOCAL_COMMITTED`、`alice = 800`、`reserved_by = ""`、`applied = true`）；B 仍处于 `LOCAL_PREPARED`（`bob = 500`、`reserved_by = tx_id`、`applied = false`）；此时局部可见余额短暂为 `(800, 500)`，但全局事务 `completed = 0`（尚未完成）。
+  3. **重启后仅向 B 补发**：在重启协调者前先**主动停止 `participant-a`**，验证协调者在 A 离线时依然直接复用 A 已落盘的 `ACK`、只向 B 补发 `Commit` 并推进至 `completed = true`（协调者 `events` 中无针对 A 的 `ACK_PENDING`）；再拉起 A 核验全量终态不变量（`decision = COMMIT, completed = true`，双侧 `LOCAL_COMMITTED`，余额 `(800, 700)`，应用计数均为 `1`，预留均为 `0`）。
+
+#### 实际运行与验收
+- **运行环境与基准提交**：WSL2 Ubuntu 24.04、Python 3.12.3，基于 `60ed48c` + M5 工作区改动。
+- **本次 `request_id` / `tx_id`**：`m5-t10-commit-midway` / `f6c4e134a534419e8c626da79ad35240`（初始 PID：`C=74294, A=74334, B=74356`；恢复 PID：`C=74399, A=74441`）。
+- **关键观测证据**（详见 `runs/m5-verify/summary.json` 中 `scenario == "T10"` 及 `runs/m5-verify/t10_commit_midway/logs/`）：
+  - 崩溃诊断：`TEST_CRASH` at `c_after_first_commit_ack`（退出码 `86`）。
+  - 崩溃前落盘：`coord_row_mid = {decision: "COMMIT", completed: 0}`，`acks_mid = {"participant-a": "COMMIT"}`，`coord_events_mid = [PREPARING, VOTE_YES(A), VOTE_YES(B), DECIDED_COMMIT, ACK(A)]`。
+  - 停机窗口：`mid_states = {A: LOCAL_COMMITTED / reserved_by="", B: LOCAL_PREPARED / reserved_by=tx_id}`，`mid_balances = {alice: 800, bob: 500}`。
+  - 恢复结果：A 离线期间协调者仅向 B 发送 `Commit` 并收到 `ACK(B)` 后落盘 `DONE`（无任何 `ACK_PENDING` 记录给 A）；重启 A 后三节点核验：`decision = DECISION_COMMIT, completed = true`，`balances = {alice: 800, bob: 700}`，两侧 `applied = 1`、`reservations = 0`，`a_events = b_events = [PREPARED, COMMITTED]`。
+- **结论**：**通过**，预期与实测逐项完全一致。
+
+---
+
+### T11：协调者发送 `Abort` 途中崩溃（加分项 7，发 `Abort` 前双侧均处于 `PREPARED`）
+
+#### 运行前的设计
+- **触发条件与两步崩溃时序**：初始余额 `(1000, 500)`、转账 `200`（`request_id = m5-t11-abort-midway`）。为保证发出 `Abort` 前**双侧都真实处于 `PREPARED` 并持有预留**，采用两步串联：
+  1. 先给 `coordinator` 启用 `c_after_all_yes_before_decision`，触发双方均 `PREPARED` 且持有预留后协调者于落盘决定前退出；
+  2. 再给 `coordinator` 启用 `c_after_first_abort_ack` 重启（恢复路径在 `READY` 前即执行保守 `ABORT` 并落盘 `DECIDED_ABORT`、收到并落盘 A 的 `ACK` 后、通知 B 前以退出码 `86` 硬退出）。
+- **预期检查三要素**：
+  1. **崩溃前落盘内容**：`coordinator.db` 中 `decision = ABORT, completed = 0`，`acknowledgements` 仅含 `participant-a`，`events` 为 `[PREPARING, VOTE_YES(A), VOTE_YES(B), DECIDED_ABORT, ACK(A)]`。
+  2. **停机窗口两侧状态**：A 已释放预留转为 `LOCAL_ABORTED`（`alice = 1000, reserved_by = ""`）；**B 仍保持 `LOCAL_PREPARED`（`bob = 500, reserved_by = tx_id`）**，证明 B 的预留确实跨过崩溃保留下来。
+  3. **重启后仅向 B 补发**：停止 `participant-a` 后再次无故障重启 `coordinator`，确认协调者复用 A 的 `ACK`、只向 B 补发 `Abort` 并落盘 `DONE`；再拉起 A 核验终态不变量（`decision = ABORT, completed = true`，双侧 `LOCAL_ABORTED`，余额 `(1000, 500)`，应用计数均为 `0`，预留均为 `0`）。
+
+#### 实际运行与验收
+- **本次 `request_id` / `tx_id`**：`m5-t11-abort-midway` / `8d8703a610d449ba9318f939082e8333`（初始 PID：`C=74526, A=74548, B=74570`；二步恢复崩溃 `C=74612`；最终恢复 `C=74640, A=74682`）。
+- **关键观测证据**（详见 `runs/m5-verify/summary.json` 中 `scenario == "T11"` 及 `runs/m5-verify/t11_abort_midway/logs/`）：
+  - 两次崩溃诊断：`crash1 = c_after_all_yes_before_decision`、`crash2 = c_after_first_abort_ack`（均为同一 `tx_id`，退出码均 `86`）。
+  - 第二次崩溃前落盘：`coord_row_mid = {decision: "ABORT", completed: 0}`，`acks_mid = {"participant-a": "ABORT"}`。
+  - 停机窗口：`mid_states = {A: LOCAL_ABORTED / balance=1000 / reserved_by="", B: LOCAL_PREPARED / balance=500 / reserved_by=tx_id}`（B 预留跨崩溃完整保留）。
+  - 恢复结果：A 离线期间协调者仅向 B 补发 `Abort` 并完成 `DONE`（无针对 A 的 `ACK_PENDING`）；最终 `decision = DECISION_ABORT, completed = true`，`balances = {alice: 1000, bob: 500}`，两侧 `applied = 0`、`reservations = 0`，`a_events = b_events = [PREPARED, ABORTED]`。
+- **结论**：**通过**，预期与实测逐项完全一致。
+
+---
+
+### T12：对照 2PC 与两次独立本地写入在故障下的差异（加分项 6）
+
+#### 运行前的设计
+- **可比对照条件**：
+  - 初始余额均为 `alice = 1000, bob = 500`（总额 `1500`），转账金额均为 `200`，使用完全隔离的数据目录（`runs/m5-verify/t12_local_writes` vs `runs/m5-verify/t12_2pc`）。
+  - **可比崩溃边界**：均在“第一侧（Alice 扣款 `-200`）已持久化提交、第二侧（Bob 入账 `+200`）尚未提交”的瞬间以退出码 `86` 硬退出（对照组使用 `scripts/m5_local_writes_demo.py --crash-after-debit`；2PC 组复用 `c_after_first_commit_ack`）。
+
+#### 两组实测数据对比
+
+| 阶段 / 指标 | 对照组：两次独立本地写入（无 2PC） | 实验组：MiniTxn 2PC（`tx_id = a21c0b1f5692401cb98565d13a856bcb`） |
+| :--- | :--- | :--- |
+| **初始余额** | `(1000, 500)`，总和 `1500` | `(1000, 500)`，总和 `1500` |
+| **崩溃点与退出码** | `after_debit_commit_before_credit`（退出码 `86`） | `c_after_first_commit_ack`（退出码 `86`） |
+| **故障窗口内可见余额** | `(800, 500)`，总和 `1300` | `(800, 500)`，总和 `1300`（**但 `completed = false`**） |
+| **重启 / 恢复后读数** | **`(800, 500)`，总和 `1300`（重启后仍残留 200 的余额缺口，对照程序没有自动补偿机制）** | **`(800, 700)`，总和 `1500`（`completed = true`，完全收敛）** |
+| **原子性结论** | **破坏原子性**（重启后仍残留部分更新） | **满足原子性**（依据持久 `COMMIT` 决定自动补齐第二侧） |
+
+#### 为什么两组在中间窗口都可能读到 `(800, 500)`，最终结果却不同？
+1. **为何中间窗口都能看到 `(800, 500)`**：2PC 保证的是**全局决定一致与最终收敛的原子性**，并不保证两个物理节点在同一纳秒同时落盘。当协调者先通知 A 提交并收到 `ACK` 后崩溃时，A 已提交为 `800`，B 仍处于 `PREPARED` 为 `500`，直接读各节点本地诊断余额确实会短暂看到 `(800, 500)`。
+2. **为何最终结果截然不同**：
+   - **两次独立本地写入**缺少跨节点的协议协调者、预提交状态和持久化全局决定：第一笔扣款一提交就成了既定事实，进程崩溃后没有任何持久记录表明“还有一笔关联的 Bob `+200` 未执行”，重启后仍停留在 `(800, 500)`，残留 200 单位的余额缺口，且对照程序没有自动补偿或恢复机制；
+   - **MiniTxn 2PC**在崩溃前已经把 `decision = COMMIT, completed = 0` 和 `ACK(A)` 持久化在 `coordinator.db`，同时 B 仍持有该 `tx_id` 的 `PREPARED` 与预留（对外不会把事务报为已完成）。协调者重启后依据持久化决策日志继续向未确认的 B 投递 `Commit`，必然将系统收敛到 `(800, 700)`、总和 `1500`。

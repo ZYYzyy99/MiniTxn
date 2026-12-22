@@ -182,6 +182,8 @@ class Coordinator(rpc.CoordinatorServicer):
                             (tx_id, node_id, decision),
                         )
                         record_event(db, tx_id, "ACK", node_id)
+                    if node_id == participants[0] and participants[1] not in confirmed:
+                        self.hooks.crash(f"c_after_first_{decision.lower()}_ack", tx_id)
                     continue
                 reason = reply.reason or "unexpected ACK state"
             except grpc.RpcError as exc:

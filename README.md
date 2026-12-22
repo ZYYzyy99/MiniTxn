@@ -2,7 +2,7 @@
 
 中山大学《分布式系统》课程设计第九题。目标是实现带持久化、崩溃恢复、幂等和阻塞演示的两阶段提交（2PC）系统。
 
-**当前里程碑 M3。** 三个独立 gRPC 进程支持 2PC 提交、中止、重启恢复和请求重试。协调者只向缺少匹配 ACK 的参与者重发已持久化的决定，收齐 ACK 后才返回事务完成。
+**当前里程碑 M5。** 三个独立 gRPC 进程支持 2PC 提交、中止、重启恢复和请求重试。协调者只向缺少匹配 ACK 的参与者重发已持久化的决定，收齐 ACK 后才返回事务完成。M5 复验了决定投递途中崩溃，并与两次独立 SQLite 写入做了故障对照。
 
 ## 环境与启动
 
@@ -11,8 +11,8 @@ Python 3.12（推荐 WSL2 Ubuntu 24.04），本机回环网络，无需 GPU。
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt
-python -m pip install -e . --no-build-isolation
+python -m pip install -r requirements.txt
+python -m pip install -e .
 bash scripts/gen_proto.sh
 export PYTHONPATH="$PWD/src"
 bash scripts/start_cluster.sh
@@ -64,13 +64,20 @@ T01 和 T02 覆盖正常提交和中止。T03–T09 覆盖真实进程退出与�
 .venv/bin/python -m pytest -v tests/integration/test_recovery.py
 ```
 
-## 项目推进
+## 独立场景验收
 
-- docs/PROJECT_PLAN.md：完整设计与调整后的里程碑计划。
-- docs/protocol.md 记录协议契约和阶段范围。
-- docs/test_matrix.md 记录 M1 至 M3 的验收场景。
-- docs/ai_usage.md：实际 AI 协作记录，学生后续补充审查与修改。
-- docs/experiment_log.md：真实运行证据。
-- AGENTS.md：Codex 约束。
+在项目根目录、同一虚拟环境中运行：
+
+```bash
+python scripts/verify_m4_scenarios.py
+python scripts/verify_m5_scenarios.py
+```
+
+M4 验证四个基础场景。M5 的 T10、T11 验证协调者在首个 ACK 落盘后崩溃，T12 比较相同故障窗口下的两次本地写入与 2PC 恢复。脚本各自重建 `runs/m4-verify/` 或 `runs/m5-verify/` 内的场景目录。封存的原始汇总与关键日志摘录随源码提供。
+
+- [测试矩阵](docs/test_matrix.md)和[实测记录](docs/experiment_log.md)列出条件、结果和复现入口。
+- [M4 汇总](docs/evidence/m4/summary.json)与[M4 日志摘录](docs/evidence/m4/key-logs.txt)保留四个基础场景的证据。
+- [M5 汇总](docs/evidence/m5/summary.json)与[M5 日志摘录](docs/evidence/m5/key-logs.txt)保留加分项对照证据。
+- [协议说明](docs/protocol.md)、[项目计划](docs/PROJECT_PLAN.md)和 [AI 使用记录](docs/ai_usage.md)记录设计与分工。
 
 协调者启动扫描期间和已有事务未完成时，新事务返回 gRPC `RESOURCE_EXHAUSTED`，详情为 `BUSY`。此时仍可查询或使用原 `request_id` 重试。参与者恢复时若查不到最终决定，会保留预留并记录 `BLOCKED`。

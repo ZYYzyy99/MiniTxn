@@ -1,0 +1,22 @@
+[s1_all_yes/logs/coordinator.log]
+{"event": "READY", "node_id": "coordinator", "pid": 65165, "address": "127.0.0.1:51651", "db": "/home/yuanyuzheng/projects/MiniTxn/runs/m4-verify/s1_all_yes/data/coordinator.db"}
+
+[s1_all_yes/logs/participant-a.log]
+{"event": "READY", "node_id": "participant-a", "pid": 65205, "address": "127.0.0.1:47977", "db": "/home/yuanyuzheng/projects/MiniTxn/runs/m4-verify/s1_all_yes/data/participant-a.db"}
+
+[s1_all_yes/logs/participant-b.log]
+{"event": "READY", "node_id": "participant-b", "pid": 65227, "address": "127.0.0.1:58223", "db": "/home/yuanyuzheng/projects/MiniTxn/runs/m4-verify/s1_all_yes/data/participant-b.db"}
+
+[s3_a_crash_before_yes/logs/participant-a.log]
+{"event": "READY", "node_id": "participant-a", "pid": 65529, "address": "127.0.0.1:58899", "db": "/home/yuanyuzheng/projects/MiniTxn/runs/m4-verify/s3_a_crash_before_yes/data/participant-a.db"}
+{"event": "TEST_CRASH", "node_id": "participant-a", "point": "p_after_prepared_before_vote", "tx_id": "5d9a0d0894d6474c9ff837740c189613"}
+{"event": "READY", "node_id": "participant-a", "pid": 65593, "address": "127.0.0.1:58899", "db": "/home/yuanyuzheng/projects/MiniTxn/runs/m4-verify/s3_a_crash_before_yes/data/participant-a.db"}
+
+[s4_c_crash_before_decision/logs/coordinator.log]
+{"event": "READY", "node_id": "coordinator", "pid": 65698, "address": "127.0.0.1:54077", "db": "/home/yuanyuzheng/projects/MiniTxn/runs/m4-verify/s4_c_crash_before_decision/data/coordinator.db"}
+{"event": "TEST_CRASH", "node_id": "coordinator", "point": "c_after_all_yes_before_decision", "tx_id": "edd1aa4d843b407da179e3f6f3356f5d"}
+{"event": "READY", "node_id": "coordinator", "pid": 65807, "address": "127.0.0.1:54077", "db": "/home/yuanyuzheng/projects/MiniTxn/runs/m4-verify/s4_c_crash_before_decision/data/coordinator.db"}
+
+[s4_c_crash_before_decision/logs/participant-a.log]
+{"event": "READY", "node_id": "participant-a", "pid": 65720, "address": "127.0.0.1:48007", "db": "/home/yuanyuzheng/projects/MiniTxn/runs/m4-verify/s4_c_crash_before_decision/data/participant-a.db"}
+{"event": "READY", "node_id": "participant-a", "pid": 65785, "address": "127.0.0.1:48007", "db": "/home/yuanyuzheng/projects/MiniTxn/runs/m4-verify/s4_c_crash_before_decision/data/participant-a.db"}

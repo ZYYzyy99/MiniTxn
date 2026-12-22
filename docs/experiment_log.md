@@ -1,5 +1,32 @@
 # 实验记录
 
+## M4 基础场景独立实测
+
+学生在 WSL 执行 `.venv/bin/python scripts/verify_m4_scenarios.py`，四个基础场景通过。独立复验使用临时输出目录，原始事务 ID 和证据保留。
+
+| 场景 | 原始 tx_id | 实测结果 |
+|---|---|---|
+| S1 双方 YES | `1918c76d68e4414b8b528e6b1014ff4a` | COMMIT，双 ACK，余额 (800, 700)。 |
+| S2 B 投 NO | `691a1fa1cb6a4ee2af2b483184a766ba` | A 先 PREPARED，B 明确拒绝。ABORT，余额 (1000, 500)。 |
+| S3 A 在投票前退出 | `5d9a0d0894d6474c9ff837740c189613` | PREPARED 和预留已持久化。A 重启后收敛到 ABORT，余额 (1000, 500)。 |
+| S4 协调者在决定前退出 | `edd1aa4d843b407da179e3f6f3356f5d` | 双方保持 PREPARED。A 记录 BLOCKED，协调者恢复后 ABORT，余额 (1000, 500)。 |
+
+[M4 原始汇总](evidence/m4/summary.json)和[关键日志摘录](evidence/m4/key-logs.txt)来自本次验收。数据库中的事务事件保留在汇总中。
+
+## M5 加分项独立实测
+
+学生在 WSL 执行 `.venv/bin/python scripts/verify_m5_scenarios.py`，T10–T12 全部通过。Codex 对原始汇总、节点崩溃日志和 SQLite 记录进行了只读核对，并在临时输出目录复跑通过。
+
+| 用例 | 原始 tx_id | 实测结果 |
+|---|---|---|
+| T10 · 加分项 7 | `f6c4e134a534419e8c626da79ad35240` | COMMIT 与 A 的 ACK 持久化后崩溃。停机窗口内余额 (800, 500)。A 离线时补齐 B，最终 (800, 700) 且两侧各应用一次。 |
+| T11 · 加分项 7 | `8d8703a610d449ba9318f939082e8333` | 两次崩溃对应同一事务。第二次崩溃后 A 已中止，B 保留预留。恢复后两侧中止，余额 (1000, 500)，应用次数均为零。 |
+| T12 · 加分项 6 | `a21c0b1f5692401cb98565d13a856bcb`（2PC 组） | 两组故障窗口均可读到 (800, 500)。本地写入组重启后仍残留 200 的余额缺口，程序没有自动补偿机制。2PC 组按持久 COMMIT 自动收敛到 (800, 700)，`completed=true`。 |
+
+[M5 原始汇总](evidence/m5/summary.json)保留两组 T12 的观察值和本地写入组的崩溃输出，[关键日志摘录](evidence/m5/key-logs.txt)保留协调者启动、故障和重启事件。汇总中的绝对路径是原始运行环境的记录。复现入口见 README。
+
+封版预检使用 M5 暂存区导出的源码 ZIP，在新的 WSL 临时目录解包并重建虚拟环境。依赖安装、`pip check` 和 proto 再生通过，pytest 为 `20 passed in 10.93s`，M4 四项及 M5 三项复验全部通过。此次预检覆盖源码包。正式提交包还需加入最终实验报告后再次解包检查。
+
 ## M3 实测
 
 在 WSL Ubuntu 24.04 的项目虚拟环境执行 `.venv/bin/python -m pytest -v -p no:cacheprovider`，结果为 `20 passed in 11.43s`。M2 的 8 项用例和新增的 12 项 M3 用例全部通过。各用例使用独立端口、数据目录和真实服务进程。
@@ -74,6 +101,6 @@ tests/unit/test_storage.py::test_restart_never_reseeds_existing_balance PASSED [
 
 READY 日志省略 db 路径，PID 仅为此运行的进程编号，再次启动会变化。测试结束停止集群。
 
-## 3. 尚未完成
+## 3. M1 当时的阶段边界
 
-M2–M6 的 T01–T14、实际转账、状态机、故障注入、PREPARED 阻塞、重试和恢复均待实现。禁止将 SQLite 持久化夹具测试解释成分布式事务恢复。学生还需独立确认并解释正式协议状态机与实验测试预期。
+M1 验收范围是独立进程、RPC 和持久化骨架。实际转账、协议状态机、故障注入、阻塞、重试和恢复的后续结果见前面的里程碑记录。

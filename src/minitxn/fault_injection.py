@@ -7,6 +7,8 @@ CRASH_POINTS = {
     "coordinator": (
         "c_after_all_yes_before_decision",
         "c_after_decision_before_send",
+        "c_after_first_commit_ack",
+        "c_after_first_abort_ack",
         "c_after_done_before_client_reply",
     ),
     "participant": ("p_after_prepared_before_vote", "p_after_commit_before_ack"),
