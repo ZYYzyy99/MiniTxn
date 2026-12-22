@@ -2,7 +2,7 @@
 
 中山大学《分布式系统》课程设计第九题。目标是实现带持久化、崩溃恢复、幂等和阻塞演示的两阶段提交（2PC）系统。
 
-**当前里程碑 M2。** 三个独立 gRPC 进程可执行正常 2PC 转账和中止，并在各自的 SQLite 数据库中记录投票、决定和参与者终态。协调者收齐匹配决定的 ACK 后才返回事务完成。重启恢复、ACK 后台重发和阻塞实验留到后续阶段。
+**当前里程碑 M3。** 三个独立 gRPC 进程支持 2PC 提交、中止、重启恢复和请求重试。协调者只向缺少匹配 ACK 的参与者重发已持久化的决定，收齐 ACK 后才返回事务完成。
 
 ## 环境与启动
 
@@ -58,16 +58,19 @@ bash scripts/run_tests.sh -v
 
 测试使用临时数据目录、动态分配回环端口、真实子进程；不依赖已经运行的演示集群。
 重启存储测试中的 SQL 修改仅作为隔离测试的持久状态夹具，不代表 2PC 业务提交。
-M2 集成测试覆盖 T01 正常提交、T02 的 A 投 YES 后 B 投 NO、重复请求和乱序消息。T02 只在隔离测试的 B 进程启用一次性 `p_reject_prepare`。
+T01 和 T02 覆盖正常提交和中止。T03–T09 覆盖真实进程退出与重启、阻塞、ACK 重发、客户端安全重试和单活跃事务准入。可单独复验 M3。
 
+```bash
+.venv/bin/python -m pytest -v tests/integration/test_recovery.py
+```
 
 ## 项目推进
 
 - docs/PROJECT_PLAN.md：完整设计与调整后的里程碑计划。
 - docs/protocol.md 记录协议契约和阶段范围。
-- docs/test_matrix.md 记录 M1 和 M2 的验收场景。
+- docs/test_matrix.md 记录 M1 至 M3 的验收场景。
 - docs/ai_usage.md：实际 AI 协作记录，学生后续补充审查与修改。
 - docs/experiment_log.md：真实运行证据。
 - AGENTS.md：Codex 约束。
 
-M3 将处理重启恢复与 ACK 重发。当前阶段若决定已经落盘但尚有 ACK 缺失，查询会返回该决定及未完成进度，集群会保留未完成事务。
+协调者启动扫描期间和已有事务未完成时，新事务返回 gRPC `RESOURCE_EXHAUSTED`，详情为 `BUSY`。此时仍可查询或使用原 `request_id` 重试。参与者恢复时若查不到最终决定，会保留预留并记录 `BLOCKED`。

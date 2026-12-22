@@ -237,3 +237,56 @@ tests/integration/test_cluster.py::test_transfer_reaches_expected_terminal_state
    - `coordinator.db` 中该 `tx_id` 的完整事件序列严格为 `["PREPARING", "VOTE_YES", "VOTE_NO", "DECIDED_ABORT", "ACK", "ACK", "DONE"]`，最终 `decision = ABORT`、`completed = true`。
 
 **结论**：对于同一个 `tx_id`，A 投 `YES` 仅在 `Prepare` 阶段写入了 `PREPARED` 状态与 `reservations` 预留、并未改动 `accounts.balance`；随后 B 投 `NO` 触发协调者先落盘 `DECIDED_ABORT` 并下发 `Abort`，A 在收到 `Abort` 后释放了预留、转为 `ABORTED` 且从未触发 `Commit` 的余额更新路径，因此最终 Alice 的余额保持 `1000`、`applied_transactions` 计数为 `0`、`reservations` 为空。
+---
+
+## M3 阶段验收：恢复、阻塞与准入复验（T03–T09）
+
+### 1. WSL 实际运行命令与终端输出
+```text
+$ cd /home/yuanyuzheng/projects/MiniTxn
+$ .venv/bin/python -m pytest -v -p no:cacheprovider
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-8.4.2, pluggy-1.7.0 -- /home/yuanyuzheng/projects/MiniTxn/.venv/bin/python
+rootdir: /home/yuanyuzheng/projects/MiniTxn
+configfile: pyproject.toml
+testpaths: tests
+collecting ... collected 20 items
+
+tests/integration/test_cluster.py::test_real_processes_rpc_and_node_ownership PASSED [  5%]
+tests/integration/test_cluster.py::test_crash_restart_preserves_local_state PASSED [ 10%]
+tests/integration/test_cluster.py::test_transfer_reaches_expected_terminal_state[T01-commit] PASSED [ 15%]
+tests/integration/test_cluster.py::test_transfer_reaches_expected_terminal_state[T02-b-rejects] PASSED [ 20%]
+tests/integration/test_cluster.py::test_insufficient_funds_aborts_before_second_prepare PASSED [ 25%]
+tests/integration/test_cluster.py::test_reordered_and_conflicting_participant_messages PASSED [ 30%]
+tests/integration/test_recovery.py::test_T03_participant_exits_before_yes PASSED [ 35%]
+tests/integration/test_recovery.py::test_T03_participant_exits_after_yes PASSED [ 40%]
+tests/integration/test_recovery.py::test_T04_coordinator_exits_before_decision PASSED [ 45%]
+tests/integration/test_recovery.py::test_T04_restarted_participant_waits_on_pending_decision PASSED [ 50%]
+tests/integration/test_recovery.py::test_T04_restarted_participant_waits_on_unknown_decision PASSED [ 55%]
+tests/integration/test_recovery.py::test_T05_coordinator_preserves_durable_decision[commit] PASSED [ 60%]
+tests/integration/test_recovery.py::test_T05_coordinator_preserves_durable_decision[abort] PASSED [ 65%]
+tests/integration/test_recovery.py::test_T06_resends_only_to_participant_missing_ack PASSED [ 70%]
+tests/integration/test_recovery.py::test_T07_lost_response_replays_original_transaction PASSED [ 75%]
+tests/integration/test_recovery.py::test_T08_durable_terminal_states_reject_conflicting_messages PASSED [ 80%]
+tests/integration/test_recovery.py::test_T09_admission_during_scan_and_recovery PASSED [ 85%]
+tests/integration/test_recovery.py::test_T09_concurrent_new_requests_register_only_one_active PASSED [ 90%]
+tests/unit/test_storage.py::test_initialize_distinct_schema_and_wal PASSED [ 95%]
+tests/unit/test_storage.py::test_restart_never_reseeds_existing_balance PASSED [100%]
+
+============================= 20 passed in 11.02s ==============================
+```
+
+### 2. T04 中参与者为什么必须保留预留？
+
+在 T04 的协调者崩溃用例中，A、B 均已持久记录 `PREPARED` 与 `reservations` 预留并投出 `YES`。协调者在落盘全局决定前于 `c_after_all_yes_before_decision` 退出，A 重启后查询得到 `UNAVAILABLE`。另外两个用例独立验证 A 查询到 `DECISION_PENDING` 和 `DECISION_UNKNOWN` 时的行为。三种情况下 A 都记录 `BLOCKED`，继续保持 `PREPARED` 并保留资源预留，原因有两点。
+
+1. **参与者无法区分协调者的真实状态**：仅凭本地 `PREPARED` 状态以及协调者不可达/未知响应，参与者无法判断协调者究竟是“还没落盘决定（T04，重启后会按保守策略走 `ABORT`）”，还是“已经把 `COMMIT` 落盘、只是发消息前崩了（T05，重启后必须沿原决定走 `COMMIT`）”。
+2. **投 `YES` 是不可违约的持久化承诺**：一旦投出 `YES`，参与者就必须保证在收到 `COMMIT` 时一定能完成扣款/入账。如果参与者在决定未知时擅自超时释放 `reservations` 预留（甚至自行 `ABORT`），一方面可能导致其他操作动用已被承诺的资源，另一方面若全局决定实际为 `COMMIT`，就会造成单边中止、破坏 2PC 原子性。因此，必须持续锁定预留并等待协调者恢复给出权威决定，直到收到明确的 `COMMIT` 或 `ABORT` 后才释放预留。
+
+### 3. T06 中 B 离线时事务为什么仍能完成？
+
+对照 `test_T06_resends_only_to_participant_missing_ack` 与 `Coordinator._deliver(tx_id)` 的实现逻辑，B 离线时事务依然能够收敛为 `completed = true`，原因如下：
+
+1. **B 的确认在离线前已经持久化落盘**：第一轮下发 `Commit` 时，A 在本地事务原子提交扣款、写入 `applied_transactions` 和 `COMMITTED` 后，于回 `ACK` 前触发 `p_after_commit_before_ack` 退出；而 B 正常完成了 `Commit` 并返回 `ACK`，协调者随即将 `(tx_id, 'participant-b', 'COMMIT')` 持久化写入了 `coordinator.db` 的 `acknowledgements` 表（此时 `result.acknowledgements == ['participant-b']`）。
+2. **协调者重启恢复时复用已落盘的 `ACK`，直接跳过 B**：随后协调者和 B 先后停止，协调者重启执行 `_deliver(tx_id)` 时，会先从 `acknowledgements` 表读取已确认集合 `confirmed`（其中已包含 `participant-b`）。遍历参与者时对 `node_id in confirmed` 直接 `continue` 跳过，**不会再向离线的 B 发送任何 RPC**（协调者 `events` 中也不会出现针对 B 的 `ACK_PENDING`）。
+3. **仅向缺 `ACK` 的 A 幂等重发即可收齐全部确认**：A 重启后，协调者只向 A 重发 `Commit(tx_id)`；A 查到本地该 `tx_id` 已处于 `COMMITTED`，按幂等路径直接返回 `ack=True, state=LOCAL_COMMITTED`，不重复扣款、`applied_transactions` 计数保持为 `1`（A 的事件序列仍为 `[("PREPARED", "alice"), ("COMMITTED", "")]`）。协调者落盘 A 的 `ACK` 后，所有参与者的确认均已齐全，随即持久化 `transactions.completed = 1` 并记录 `DONE`，因此 B 离线期间事务也能正确完成。

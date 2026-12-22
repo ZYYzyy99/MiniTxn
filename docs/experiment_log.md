@@ -1,5 +1,15 @@
 # 实验记录
 
+## M3 实测
+
+在 WSL Ubuntu 24.04 的项目虚拟环境执行 `.venv/bin/python -m pytest -v -p no:cacheprovider`，结果为 `20 passed in 11.43s`。M2 的 8 项用例和新增的 12 项 M3 用例全部通过。各用例使用独立端口、数据目录和真实服务进程。
+
+- T03 分别验证 A 在投票前退出与 YES 持久化后退出。前者收敛到 ABORT，后者在双方 YES 时收敛到 COMMIT。
+- T04 验证重启的参与者保留 PREPARED 和预留，持久日志分别记录 `UNAVAILABLE`、`DECISION_PENDING`、`DECISION_UNKNOWN`。协调者在决定落盘前退出的场景最终中止，余额为 (1000, 500)。
+- T05 验证已经持久化的 COMMIT 和 ABORT 在重启后继续投递。T06 在 B 离线时依靠其已有 ACK 完成事务，A 重启后回 ACK，应用记录仍为一次。
+- T07 验证响应丢失后相同请求返回原事务，余额只更新一次。T08 验证重启后终态仍可幂等确认且拒绝冲突消息。
+- T09 在启动扫描持有 `BEGIN IMMEDIATE` 时收到旧请求的查询和重试响应，同时新请求返回 `RESOURCE_EXHAUSTED` 和 `BUSY`。并发场景中只登记了一笔活跃事务。
+
 ## M2 实测
 
 在 WSL Ubuntu 24.04、Python 3.12.3 的项目虚拟环境执行：

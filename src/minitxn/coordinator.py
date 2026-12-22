@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+from threading import Event, Lock
 from uuid import uuid4
 
 import grpc
@@ -10,15 +11,20 @@ from .generated import txn_pb2 as pb, txn_pb2_grpc as rpc
 from .storage import connection, record_event, write_transaction
 
 RPC_TIMEOUT = 1.0
+MIN_RETRY_DELAY = 0.25
+MAX_RETRY_DELAY = 2.0
 DECISIONS = {None: pb.DECISION_PENDING, "COMMIT": pb.DECISION_COMMIT, "ABORT": pb.DECISION_ABORT}
 VOTES = {"YES": pb.VOTE_YES, "NO": pb.VOTE_NO}
 
 
 class Coordinator(rpc.CoordinatorServicer):
-    def __init__(self, node_id, db, nodes):
+    def __init__(self, node_id, db, nodes, hooks):
         self.node_id = node_id
         self.db = db
         self.nodes = nodes
+        self.hooks = hooks
+        self.recovery_ready = Event()
+        self.delivery_lock = Lock()
         self.owners = {
             account: participant_id
             for participant_id, node in nodes.items()
@@ -26,15 +32,12 @@ class Coordinator(rpc.CoordinatorServicer):
         }
 
     def Health(self, request, context):
-        return pb.HealthReply(node_id=self.node_id, role="coordinator", pid=os.getpid(), ready=True)
+        return pb.HealthReply(node_id=self.node_id, role="coordinator", pid=os.getpid(),
+                              ready=self.recovery_ready.is_set())
 
     def SubmitTransfer(self, request, context):
-        if not request.request_id.strip() or request.amount <= 0 or request.from_account == request.to_account:
-            context.abort(grpc.StatusCode.INVALID_ARGUMENT, "request ID, positive amount and distinct accounts required")
         source = self.owners.get(request.from_account)
         target = self.owners.get(request.to_account)
-        if source is None or target is None or source == target:
-            context.abort(grpc.StatusCode.INVALID_ARGUMENT, "accounts must belong to two distinct participants")
 
         operations = (
             (source, request.from_account, -request.amount),
@@ -43,17 +46,26 @@ class Coordinator(rpc.CoordinatorServicer):
         payload = json.dumps(operations, separators=(",", ":"))
         payload_hash = hashlib.sha256(payload.encode()).hexdigest()
 
-        with write_transaction(self.db) as db:
-            existing = db.execute(
-                "SELECT tx_id, payload_hash, payload_json FROM transactions WHERE request_id = ?",
-                (request.request_id,),
-            ).fetchone()
+        # WAL readers can serve replays while the recovery scan holds the write lock.
+        with connection(self.db) as db:
+            db.execute("BEGIN")
+            existing = self._replay(db, request.request_id, payload_hash, payload, context)
             if existing is not None:
-                if (existing["payload_hash"], existing["payload_json"]) != (payload_hash, payload):
-                    context.abort(grpc.StatusCode.ALREADY_EXISTS, "request_id already used with different transfer")
-                return self._txn_reply(db, existing["tx_id"])
+                return existing
+        if not self.recovery_ready.is_set():
+            context.abort(grpc.StatusCode.RESOURCE_EXHAUSTED, "BUSY")
+
+        with write_transaction(self.db) as db:
+            existing = self._replay(db, request.request_id, payload_hash, payload, context)
+            if existing is not None:
+                return existing
             if db.execute("SELECT 1 FROM transactions WHERE completed = 0").fetchone():
-                context.abort(grpc.StatusCode.RESOURCE_EXHAUSTED, "another transaction is still active")
+                context.abort(grpc.StatusCode.RESOURCE_EXHAUSTED, "BUSY")
+            if not request.request_id.strip() or request.amount <= 0 or request.from_account == request.to_account:
+                context.abort(grpc.StatusCode.INVALID_ARGUMENT, "request ID, positive amount and distinct accounts required")
+            if source is None or target is None or source == target:
+                context.abort(grpc.StatusCode.INVALID_ARGUMENT, "accounts must belong to two distinct participants")
+
             tx_id = uuid4().hex
             db.execute(
                 "INSERT INTO transactions(tx_id, request_id, payload_hash, payload_json) VALUES (?, ?, ?, ?)",
@@ -62,12 +74,58 @@ class Coordinator(rpc.CoordinatorServicer):
             record_event(db, tx_id, "PREPARING")
 
         decision, reason = self._prepare(tx_id, payload_hash, operations)
-        with write_transaction(self.db) as db:
-            db.execute("UPDATE transactions SET decision = ? WHERE tx_id = ?", (decision, tx_id))
-            record_event(db, tx_id, "DECIDED_" + decision, reason)
-
-        self._deliver(tx_id, decision, (source, target))
+        if decision == "COMMIT":
+            self.hooks.crash("c_after_all_yes_before_decision", tx_id)
+        # Keep the first delivery pass and the retry worker from sending concurrently.
+        with self.delivery_lock:
+            with write_transaction(self.db) as db:
+                self._record_decision(db, tx_id, decision, reason)
+            self.hooks.crash("c_after_decision_before_send", tx_id)
+            complete = self._deliver(tx_id)
+            if complete:
+                self.hooks.crash("c_after_done_before_client_reply", tx_id)
         return self.GetTxn(pb.TxnQuery(tx_id=tx_id), context)
+
+    def _replay(self, db, request_id, payload_hash, payload, context):
+        row = db.execute(
+            "SELECT tx_id, payload_hash, payload_json FROM transactions WHERE request_id = ?", (request_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        if (row["payload_hash"], row["payload_json"]) != (payload_hash, payload):
+            context.abort(grpc.StatusCode.ALREADY_EXISTS, "request_id already used with different transfer")
+        return self._txn_reply(db, row["tx_id"])
+
+    def _record_decision(self, db, tx_id, decision, reason):
+        updated = db.execute("UPDATE transactions SET decision = ? WHERE tx_id = ? AND decision IS NULL",
+                             (decision, tx_id))
+        if updated.rowcount != 1:
+            raise RuntimeError(f"transaction {tx_id} already has a decision")
+        record_event(db, tx_id, "DECIDED_" + decision, reason)
+
+    def recover(self, shutdown):
+        with write_transaction(self.db) as db:
+            self.hooks.pause("c_before_recovery_scan")
+            if shutdown.is_set():
+                return
+            undecided = db.execute("SELECT tx_id FROM transactions WHERE completed = 0 AND decision IS NULL")
+            for row in undecided:
+                self._record_decision(db, row["tx_id"], "ABORT", "coordinator restarted before recording a decision")
+        self.recovery_ready.set()
+
+        delay = MIN_RETRY_DELAY
+        while not shutdown.is_set():
+            with connection(self.db) as db:
+                row = db.execute(
+                    "SELECT tx_id FROM transactions WHERE completed = 0 AND decision IS NOT NULL",
+                ).fetchone()
+            if row is not None:
+                with self.delivery_lock:
+                    complete = self._deliver(row["tx_id"])
+                delay = MIN_RETRY_DELAY if complete else min(delay * 2, MAX_RETRY_DELAY)
+            else:
+                delay = MIN_RETRY_DELAY
+            shutdown.wait(delay)
 
     def _prepare(self, tx_id, payload_hash, operations):
         for node_id, account_id, delta in operations:
@@ -89,13 +147,29 @@ class Coordinator(rpc.CoordinatorServicer):
                 record_event(db, tx_id, "VOTE_" + vote, node_id)
             if vote == "NO":
                 return "ABORT", f"{node_id}: {reply.reason or 'voted NO'}"
+            if node_id == operations[0][0]:
+                self.hooks.pause("c_after_first_yes", tx_id)
         return "COMMIT", ""
 
-    def _deliver(self, tx_id, decision, participants):
+    def _deliver(self, tx_id):
+        with connection(self.db) as db:
+            row = db.execute("SELECT decision, completed, payload_json FROM transactions WHERE tx_id = ?",
+                             (tx_id,)).fetchone()
+            decision = row["decision"]
+            if row["completed"]:
+                return True
+            confirmed = {
+                ack["participant_id"]
+                for ack in db.execute("SELECT participant_id FROM acknowledgements WHERE tx_id = ? AND decision = ?",
+                                      (tx_id, decision))
+            }
+        participants = [node_id for node_id, _, _ in json.loads(row["payload_json"])]
         request = pb.TxnId(tx_id=tx_id)
         expected = pb.LOCAL_COMMITTED if decision == "COMMIT" else pb.LOCAL_ABORTED
-        confirmed = 0
+        complete = True
         for node_id in participants:
+            if node_id in confirmed:
+                continue
             try:
                 with grpc.insecure_channel(self.nodes[node_id]["address"]) as channel:
                     stub = rpc.ParticipantStub(channel)
@@ -108,18 +182,19 @@ class Coordinator(rpc.CoordinatorServicer):
                             (tx_id, node_id, decision),
                         )
                         record_event(db, tx_id, "ACK", node_id)
-                    confirmed += 1
                     continue
                 reason = reply.reason or "unexpected ACK state"
             except grpc.RpcError as exc:
                 reason = exc.code().name
+            complete = False
             with write_transaction(self.db) as db:
                 record_event(db, tx_id, "ACK_PENDING", f"{node_id}: {reason}")
 
-        if confirmed == len(participants):
+        if complete:
             with write_transaction(self.db) as db:
                 db.execute("UPDATE transactions SET completed = 1 WHERE tx_id = ?", (tx_id,))
                 record_event(db, tx_id, "DONE")
+        return complete
 
     def GetTxn(self, request, context):
         key = request.WhichOneof("key")

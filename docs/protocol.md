@@ -1,12 +1,20 @@
-# M2 协议契约
+# M3 协议契约
 
-完整设计见 PROJECT_PLAN.md 第 2–6 节。proto/txn.proto 是 M1 当前 RPC 消息契约。
-协调者持久登记事务后才允许发送 Prepare；所有 YES 是 COMMIT 的必要条件。参与者必须先原子持久化 PREPARED 和资源预留才返回 YES。协调者必须先持久唯一的最终决定再发 Commit/Abort；参与者必须先原子持久化余额变更、应用记录、状态和资源释放再 ACK。
+设计见 PROJECT_PLAN.md 第 2–6 节，RPC 消息见 proto/txn.proto。协调者持久登记事务后发 Prepare。参与者持久化 PREPARED 和预留后回 YES。协调者持久化唯一全局决定后发送决定。参与者把终态、业务变更和预留释放写入同一个本地事务，提交 SQLite 事务后回 ACK。
 
-M1 数据模型保留 ABORTED 墓碑所需的可空 payload/account/delta；M2 必须保证 PREPARED 的必要数据完整并验证重复 Prepare 的载荷匹配。COMMIT/ABORT 不能逆转。M3 恢复时未知决定不能解释为 ABORT，协调者仅可对自身未持久化决定的事务形成 ABORT；已经持久化的决定必须重发。
+## 协调者恢复与准入
 
-M2 支持普通提交和中止，使用一个全局活跃事务。相同请求 ID 和载荷返回原事务，冲突的载荷被拒绝。协调者按转出、转入的顺序请求 Prepare。重复 Prepare 比对已保存载荷，重复决定仅确认原有终态，提前到达的 Abort 持久化中止墓碑。
+- 启动扫描将无持久决定的活跃事务裁为 ABORT，并在投递前记录 `DECIDED_ABORT`。
+- 已持久化的 COMMIT 或 ABORT 沿原决定重发。每轮读取已落盘的 ACK，只向缺少匹配 ACK 的参与者发 RPC。每次 RPC 有期限，后台重试的退避有上限。所有匹配 ACK 齐全后持久化 `completed=true`。
+- 扫描期间，`Health.ready=false`。`GetTxn`、`GetDecision` 和已登记请求的幂等重试可以通过 WAL 读取快照。相同 ID 的不同请求内容返回 `ALREADY_EXISTS`。
+- 新请求在扫描完成前或已有 `completed=0` 事务时返回 `RESOURCE_EXHAUSTED`，详情为 `BUSY`。查找活跃事务与登记事务使用同一个 `BEGIN IMMEDIATE`。
 
-T02 在隔离数据目录中显式启用 B 的 `p_reject_prepare`。该拒绝点在第一个通过业务检查的新 Prepare 上触发，并将消费记录写进参与者事件日志。工作路径默认关闭该拒绝点。
+## 参与者恢复
 
-M2 尝试发送一轮带期限的最终决定。匹配持久决定的 ACK 才计入完成。缺少 ACK 时保留已决定、未完成的状态，后续由 M3 实现重发和重启恢复。
+- 参与者启动时读取本地 PREPARED 事务，保留其预留并周期调用 `GetDecision`。不可达、PENDING 或 UNKNOWN 时记录 `BLOCKED`，继续等待并保持预留。
+- 收到 COMMIT 或 ABORT 时复用正常的本地状态转换。协调者重发与参与者主动查询可能并发，SQLite 写事务串行化终态写入。终态幂等确认，冲突决定被拒绝。
+- 重复 Prepare 按持久化载荷匹配。提前到达的 Abort 创建持久化中止墓碑，用于拒绝迟到的 Prepare。
+
+## 测试故障点
+
+T02 只在隔离测试数据目录启用 B 的一次性 `p_reject_prepare`。M3 测试在指定的持久化边界触发硬退出，先向标准输出写入并刷新 `TEST_CRASH`，再调用 `os._exit(86)`。测试重启节点时自动省略对应故障点。测试暂停点用于验证启动扫描和并发准入，正常启动时均关闭。
