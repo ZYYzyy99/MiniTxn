@@ -1,0 +1,7 @@
+{
+  "nodes": {
+    "coordinator": {"role": "coordinator", "address": "127.0.0.1:50051"},
+    "participant-a": {"role": "participant", "address": "127.0.0.1:50052", "accounts": {"alice": 1000}},
+    "participant-b": {"role": "participant", "address": "127.0.0.1:50053", "accounts": {"bob": 500}}
+  }
+}

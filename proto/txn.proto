@@ -1,0 +1,54 @@
+syntax = "proto3";
+package minitxn.v1;
+
+enum Decision {
+  DECISION_UNSPECIFIED = 0;
+  DECISION_PENDING = 1;
+  DECISION_COMMIT = 2;
+  DECISION_ABORT = 3;
+  DECISION_UNKNOWN = 4;
+}
+enum LocalState {
+  LOCAL_UNSPECIFIED = 0;
+  LOCAL_PREPARED = 1;
+  LOCAL_COMMITTED = 2;
+  LOCAL_ABORTED = 3;
+  LOCAL_UNKNOWN = 4;
+}
+enum Vote {
+  VOTE_UNSPECIFIED = 0;
+  VOTE_YES = 1;
+  VOTE_NO = 2;
+}
+message Empty {}
+message HealthReply { string node_id = 1; string role = 2; int64 pid = 3; bool ready = 4; }
+message TransferRequest { string request_id = 1; string from_account = 2; string to_account = 3; int64 amount = 4; }
+message TxnQuery { oneof key { string tx_id = 1; string request_id = 2; } }
+message TxnId { string tx_id = 1; }
+message TxnReply {
+  string tx_id = 1; Decision decision = 2; bool completed = 3;
+  string status = 4; string reason = 5;
+  map<string, Vote> votes = 6;
+  repeated string acknowledgements = 7;
+}
+message DecisionReply { string tx_id = 1; Decision decision = 2; }
+message PrepareRequest { string tx_id = 1; string account_id = 2; int64 delta = 3; string payload_hash = 4; }
+message PrepareReply { Vote vote = 1; LocalState state = 2; string reason = 3; }
+message PhaseReply { bool ack = 1; LocalState state = 2; string reason = 3; }
+message AccountQuery { string account_id = 1; }
+message AccountReply { string account_id = 1; int64 balance = 2; string reserved_by = 3; }
+message LocalTxnReply { string tx_id = 1; LocalState state = 2; bool applied = 3; }
+service Coordinator {
+  rpc Health(Empty) returns (HealthReply);
+  rpc SubmitTransfer(TransferRequest) returns (TxnReply);
+  rpc GetTxn(TxnQuery) returns (TxnReply);
+  rpc GetDecision(TxnId) returns (DecisionReply);
+}
+service Participant {
+  rpc Health(Empty) returns (HealthReply);
+  rpc Prepare(PrepareRequest) returns (PrepareReply);
+  rpc Commit(TxnId) returns (PhaseReply);
+  rpc Abort(TxnId) returns (PhaseReply);
+  rpc GetAccount(AccountQuery) returns (AccountReply);
+  rpc GetTxnState(TxnId) returns (LocalTxnReply);
+}
