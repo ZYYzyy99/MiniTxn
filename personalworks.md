@@ -290,3 +290,182 @@ tests/unit/test_storage.py::test_restart_never_reseeds_existing_balance PASSED [
 1. **B 的确认在离线前已经持久化落盘**：第一轮下发 `Commit` 时，A 在本地事务原子提交扣款、写入 `applied_transactions` 和 `COMMITTED` 后，于回 `ACK` 前触发 `p_after_commit_before_ack` 退出；而 B 正常完成了 `Commit` 并返回 `ACK`，协调者随即将 `(tx_id, 'participant-b', 'COMMIT')` 持久化写入了 `coordinator.db` 的 `acknowledgements` 表（此时 `result.acknowledgements == ['participant-b']`）。
 2. **协调者重启恢复时复用已落盘的 `ACK`，直接跳过 B**：随后协调者和 B 先后停止，协调者重启执行 `_deliver(tx_id)` 时，会先从 `acknowledgements` 表读取已确认集合 `confirmed`（其中已包含 `participant-b`）。遍历参与者时对 `node_id in confirmed` 直接 `continue` 跳过，**不会再向离线的 B 发送任何 RPC**（协调者 `events` 中也不会出现针对 B 的 `ACK_PENDING`）。
 3. **仅向缺 `ACK` 的 A 幂等重发即可收齐全部确认**：A 重启后，协调者只向 A 重发 `Commit(tx_id)`；A 查到本地该 `tx_id` 已处于 `COMMITTED`，按幂等路径直接返回 `ack=True, state=LOCAL_COMMITTED`，不重复扣款、`applied_transactions` 计数保持为 `1`（A 的事件序列仍为 `[("PREPARED", "alice"), ("COMMITTED", "")]`）。协调者落盘 A 的 `ACK` 后，所有参与者的确认均已齐全，随即持久化 `transactions.completed = 1` 并记录 `DONE`，因此 B 离线期间事务也能正确完成。
+---
+
+## M4 基础场景复验
+
+本轮验收的原始证据归档在 `runs/m4-archive/4b8b3a8-1918c76d/`。归档保留 `summary.json`、四个原始 `tx_id` 和各场景的三份节点日志，目录结构与下文的 `runs/m4-verify/` 一致。验证脚本再次运行时写入 `runs/m4-verify/`。
+
+### 场景 1：所有参与者同意（正常提交）
+
+#### 运行前的设计
+- **本场景要验证的机制**：完整两阶段提交（2PC）正常提交路径——协调者先落盘 `PREPARING`、顺序收集双侧 `YES`、先落盘 `DECIDED_COMMIT` 再发送 `Commit`、双侧在本地单事务中原子更新余额/写 `applied_transactions`/释放预留/改 `COMMITTED` 并回 `ACK`，协调者收齐双 `ACK` 后落盘 `DONE`。
+- **初始数据、配置和请求输入**：独立临时配置 `runs/m4-verify/s1_all_yes/cluster.json`（3 个随机空闲本机端口，1 协调者 + 2 参与者）；初始余额 `alice = 1000`（`participant-a`）、`bob = 500`（`participant-b`）；转账请求 `request_id = m4-s1-all-yes`、`from = alice`、`to = bob`、`amount = 200`。
+- **触发操作**：启动三个独立进程并通过 `minitxn.cli health` 验证就绪，调用 `minitxn.cli transfer` 提交转账，再调用 `minitxn.cli txn`、`minitxn.cli account`、gRPC `GetTxnState` 与各节点 SQLite 数据库核验结果。
+- **故障节点和精确时机（无故障则填无）**：无。
+- **如何确认实际触发到了预定位置**：检查 `coordinator.db` 的 `votes` 表同时存在 `participant-a = YES` 与 `participant-b = YES`，且 `coordinator.db` 的 `events` 序列严格为 `PREPARING -> VOTE_YES -> VOTE_YES -> DECIDED_COMMIT -> ACK -> ACK -> DONE`；双侧 `events` 均为 `PREPARED -> COMMITTED`。
+- **故障观察与重启步骤（如适用）**：无。
+- **我的预期结果及推导理由**：因 `alice` 余额 `1000 >= 200` 且两侧均无占用预留，两阶段无故障，A/B 均投 `YES`，协调者必落盘 `COMMIT` 并收齐双 `ACK` 完成提交；最终 `alice = 800, bob = 700`。
+- **我要验证的一致性不变量**：
+  1. 决定唯一且终态一致：`Coordinator.GetTxn` 为 `DECISION_COMMIT` 且 `completed = true`，A/B 均为 `LOCAL_COMMITTED` 且 `applied = true`；
+  2. 金额守恒且合法：`alice == 800, bob == 700`，总和 `1500`；
+  3. 至多一次且双侧一致应用：A/B 的 `applied_transactions` 中该 `tx_id` 计数均为 `1`；
+  4. 无残留预留：A/B 的 `reserved_by == ""` 且 `reservations` 中该 `tx_id` 行数为 `0`。
+
+#### 我写的验证脚本
+- **脚本路径及运行命令**：`scripts/verify_m4_scenarios.py`，运行命令：`.venv/bin/python scripts/verify_m4_scenarios.py`
+- **复用的项目工具**：`minitxn.server`（启动 3 个独立进程）、`minitxn.cli`（`health`/`transfer`/`txn`/`account`）、`minitxn.storage.connection`（只读核查各节点 SQLite 数据库）、gRPC `ParticipantStub.GetTxnState`。
+- **我自行编写的检查逻辑位置及其作用**：
+  - `verify_s1_all_yes()`：编排独立端口集群、提交请求，并校验协调者 `votes`、`coord_events`、双侧 `events` 序列；
+  - `assert_terminal_invariants()`：统一跨协调者与双参与者断言 `decision`、`completed`、`acknowledgements`、余额总和、`reserved_by`、`reservations` 行数及 `applied_transactions` 计数。
+
+#### 实际运行与验收
+- **运行环境及 Git 提交**：WSL2 Ubuntu 24.04、Python 3.12.3（`.venv`）、Git 提交 `4b8b3a8 M3: recover durable decisions and verify crash behavior`。
+- **本次 request_id / tx_id**：`m4-s1-all-yes` / `1918c76d68e4414b8b528e6b1014ff4a`（节点 PID：`coordinator=65165`, `participant-a=65205`, `participant-b=65227`）。
+- **原始日志、终端输出或截图的位置**：
+  - 节点原始日志：`runs/m4-verify/s1_all_yes/logs/{coordinator,participant-a,participant-b}.log`
+  - 结构化汇总证据：`runs/m4-verify/summary.json`（`scenario == "S1"`）
+- **关键观测值及对应证据**：
+  - `coord_votes`：`{"participant-a": "YES", "participant-b": "YES"}`
+  - `coord_acks`：`{"participant-a": "COMMIT", "participant-b": "COMMIT"}`
+  - `coord_events`：`[("PREPARING",""), ("VOTE_YES","participant-a"), ("VOTE_YES","participant-b"), ("DECIDED_COMMIT",""), ("ACK","participant-a"), ("ACK","participant-b"), ("DONE","")]`
+  - `a_events`：`[("PREPARED","alice"), ("COMMITTED","")]`；`b_events`：`[("PREPARED","bob"), ("COMMITTED","")]`
+  - 最终状态：`decision = DECISION_COMMIT, completed = true`，`balances = {"alice": 800, "bob": 700}`，两侧 `applied = true`、`reservations = 0`。
+- **预期与实际的逐项对照**：投票、事件落盘顺序、终态、余额、应用次数和预留释放全部与运行前预期逐项一致。
+- **是否通过及判断依据**：**通过**（脚本退出码 `0`，`[PASS] S1_all_yes`，所有断言均通过）。
+- **若有偏差，排查过程和复跑结果**：无偏差，一次通过。
+
+---
+
+### 场景 2：至少一方拒绝（A 投 YES、B 投 NO，区分业务拒绝与 RPC 失败）
+
+#### 运行前的设计
+- **本场景要验证的机制**：2PC 一票否决与预留回滚机制——A 先完成 `PREPARED` 并投 `YES`，B 在 `Prepare` 阶段明确拒绝投 `NO`，协调者先落盘 `DECIDED_ABORT` 再向双方下发 `Abort`，A 释放预留且绝不扣款；同时能够从持久化数据上明确区分“预期中的业务/Prepare 拒绝”与“RPC 调用失败”。
+- **初始数据、配置和请求输入**：独立临时配置 `runs/m4-verify/s2_b_rejects/cluster.json`；初始余额 `alice = 1000`、`bob = 500`；请求 `request_id = m4-s2-b-rejects`、`from = alice`、`to = bob`、`amount = 200`。
+- **触发操作**：启动集群时仅给 `participant-b` 传入一次性测试拒绝开关 `--test-failpoint p_reject_prepare`，随后通过 `minitxn.cli transfer` 发起转账并核查三节点数据库与 RPC 状态。
+- **故障节点和精确时机（无故障则填无）**：无进程崩溃；仅在 `participant-b` 的 `Prepare` 校验处触发一次性拒绝点 `p_reject_prepare`（协调者按 `participant-a -> participant-b` 顺序发 `Prepare`，因此 B 拒绝时 A 已完成 `PREPARED`）。
+- **如何确认实际触发到了预定位置（并区分业务拒绝与 RPC 失败）**：
+  1. **区分业务/Prepare 拒绝 vs RPC 失败**：
+     - 业务拒绝时，`coordinator.db` 的 `votes` 表明确记录 `participant-b = NO`，`coord_events` 包含 `("VOTE_NO", "participant-b")` 且 `DECIDED_ABORT` 详情含 `p_reject_prepare`（而非 `UNAVAILABLE` / `DEADLINE_EXCEEDED` 等传输错误），且 `participant-b.db` 记录 `("VOTE_NO", "p_reject_prepare")`；
+     - 相比之下，若为 RPC 失败（如场景 3），协调者 `votes` 表不会有该参与者的投票记录，且 `DECIDED_ABORT` 详情会记录 `Prepare RPC: UNAVAILABLE`。
+  2. **确认 A 在 B 拒绝前曾进入 `PREPARED`**：检查 `participant-a.db` 的 `events` 顺序严格为 `PREPARED -> ABORTED`。
+- **故障观察与重启步骤（如适用）**：无进程崩溃与重启。
+- **我的预期结果及推导理由**：A 先预留并投 `YES`，B 投 `NO` 后协调者必先落盘 `ABORT` 再通知双侧；A 收到 `Abort` 后删除 `reservations`、跳过 `UPDATE accounts` 并转为 `ABORTED`；最终余额保持 `(1000, 500)`、双侧 `reserved_by == ""`。
+- **我要验证的一致性不变量**：
+  1. `Coordinator.GetTxn` 为 `DECISION_ABORT` 且 `completed = true`，双侧 `LOCAL_ABORTED` 且 `applied = false`；
+  2. 余额保持 `alice == 1000, bob == 500`（总和 `1500`）；
+  3. 两侧 `applied_transactions` 中该 `tx_id` 计数均为 `0`；
+  4. 两侧 `reserved_by == ""` 且 `reservations` 中该 `tx_id` 记录数为 `0`。
+
+#### 我写的验证脚本
+- **脚本路径及运行命令**：`scripts/verify_m4_scenarios.py`，运行命令：`.venv/bin/python scripts/verify_m4_scenarios.py`
+- **复用的项目工具**：`minitxn.server`（含 `--test-failpoint p_reject_prepare`）、`minitxn.cli`、`minitxn.storage.connection`、`ParticipantStub.GetTxnState`。
+- **我自行编写的检查逻辑位置及其作用**：
+  - `verify_s2_b_rejects()`：断言 `coord_votes == {"participant-a": "YES", "participant-b": "NO"}`、`DECIDED_ABORT` 详情含 `p_reject_prepare`、`participant-b` 事件含 `("VOTE_NO", "p_reject_prepare")`（区分业务拒绝与 RPC 失败），以及 `participant-a` 事件严格为 `["PREPARED", "ABORTED"]`；
+  - `assert_terminal_invariants()`：验证终态一致、余额守恒、应用计数为 `0` 及预留彻底释放。
+
+#### 实际运行与验收
+- **运行环境及 Git 提交**：WSL2 Ubuntu 24.04、Python 3.12.3（`.venv`）、Git 提交 `4b8b3a8`。
+- **本次 request_id / tx_id**：`m4-s2-b-rejects` / `691a1fa1cb6a4ee2af2b483184a766ba`（节点 PID：`coordinator=65352`, `participant-a=65374`, `participant-b=65396`）。
+- **原始日志、终端输出或截图的位置**：
+  - 节点原始日志：`runs/m4-verify/s2_b_rejects/logs/{coordinator,participant-a,participant-b}.log`
+  - 结构化汇总证据：`runs/m4-verify/summary.json`（`scenario == "S2"`）
+- **关键观测值及对应证据**：
+  - `coord_votes`：`{"participant-a": "YES", "participant-b": "NO"}`
+  - `coord_events`：`[("PREPARING",""), ("VOTE_YES","participant-a"), ("VOTE_NO","participant-b"), ("DECIDED_ABORT","participant-b: p_reject_prepare"), ("ACK","participant-a"), ("ACK","participant-b"), ("DONE","")]`
+  - `a_events`：`[("PREPARED","alice"), ("ABORTED","")]`
+  - `b_events`：`[("VOTE_NO","p_reject_prepare"), ("ABORTED","")]`
+  - 最终状态：`decision = DECISION_ABORT, completed = true`，`balances = {"alice": 1000, "bob": 500}`，两侧 `applied = false`、`reservations = 0`。
+- **预期与实际的逐项对照**：A 先 `PREPARED` 投 `YES`、B 业务拒绝投 `NO`（明确区别于 RPC 失败）、协调者先落盘 `ABORT` 再收齐双 `ACK`、A 释放预留不扣款，全部与预期完全一致。
+- **是否通过及判断依据**：**通过**（脚本退出码 `0`，`[PASS] S2_b_rejects`）。
+- **若有偏差，排查过程和复跑结果**：无偏差，一次通过。
+
+---
+
+### 场景 3：参与者在 Prepare 后、收到最终决定前故障（A 落盘 PREPARED 后、发 YES 前崩溃）
+
+#### 运行前的设计
+- **本场景要验证的机制**：参与者在本地持久化 `PREPARED` 与预留之后、投票响应到达协调者之前发生进程崩溃，协调者因 `Prepare` RPC 失败而落盘 `ABORT` 并先完成 B 的 `Abort`（写墓碑），待 A 重启后通过恢复/重发机制接收 `Abort`、释放预留并收敛到全局 `ABORTED`。
+- **初始数据、配置和请求输入**：独立临时配置 `runs/m4-verify/s3_a_crash_before_yes/cluster.json`；初始余额 `alice = 1000`、`bob = 500`；请求 `request_id = m4-s3-a-crash-before-yes`、`from = alice`、`to = bob`、`amount = 200`。
+- **触发操作**：启动集群时给 `participant-a` 启用 `--test-failpoint p_after_prepared_before_vote`，通过 `minitxn.cli transfer` 提交转账，待 A 崩溃后检查各节点落盘状态，再不带故障点重启 `participant-a` 观察收敛。
+- **故障节点和精确时机（无故障则填无）**：`participant-a`，精确时机为**本地持久化 `PREPARED` 与 `reservations` 之后、向协调者返回 `YES` 响应之前**（`p_after_prepared_before_vote`）。
+- **如何确认实际触发到了预定位置**：
+  1. `participant-a` 进程以确定性崩溃码 `86` 退出，且 `participant-a.log` 中存在 `{"event": "TEST_CRASH", "node_id": "participant-a", "point": "p_after_prepared_before_vote", "tx_id": ...}`；
+  2. 宕机瞬间检查 `participant-a.db`：`events == [("PREPARED", "alice")]` 且 `reservations` 中该 `tx_id` 行数为 `1`（证明崩溃在 `PREPARED` 落盘之后）；
+  3. 检查 `coordinator.db`：`votes` 中**没有 `participant-a`**（证明崩溃在 `YES` 送达协调者之前），`coord_events` 记录 `DECIDED_ABORT`（原因 `participant-a Prepare RPC: UNAVAILABLE`）与 `ACK_PENDING`（针对 A）。
+- **故障观察与重启步骤（如适用）**：
+  1. 确认 `SubmitTransfer` 返回 `decision = DECISION_ABORT, completed = false`；
+  2. 在 A 离线状态下核查 `participant-a.db` 保留着 `PREPARED` 与预留、`coordinator.db` 记录了 B 的 `ACK` 和 A 的 `ACK_PENDING`；
+  3. 去掉 `--test-failpoint` 重新启动 `participant-a`（获得新 PID），轮询 `minitxn.cli txn` 直至 `completed == true`，再核查全量不变量。
+- **我的预期结果及推导理由**：因协调者未收到 A 的 `YES`（遇到 `UNAVAILABLE`），协调者必落盘 `ABORT` 并通知 B 写入 `ABORTED` 墓碑；A 重启后仍带 `PREPARED` 状态，通过协调者后台重发或 A 查询 `GetDecision` 收到 `ABORT`，释放预留并回 `ACK`，最终双方均为 `ABORTED`、余额 `(1000, 500)`。
+- **我要验证的一致性不变量**：
+  1. `Coordinator.GetTxn` 为 `DECISION_ABORT` 且 `completed = true`，双侧 `LOCAL_ABORTED` 且 `applied = false`；
+  2. 余额保持 `alice == 1000, bob == 500`（总和 `1500`）；
+  3. 两侧 `applied_transactions` 中该 `tx_id` 计数均为 `0`；
+  4. 两侧 `reserved_by == ""` 且 `reservations` 中该 `tx_id` 记录数为 `0`。
+
+#### 我写的验证脚本
+- **脚本路径及运行命令**：`scripts/verify_m4_scenarios.py`，运行命令：`.venv/bin/python scripts/verify_m4_scenarios.py`
+- **复用的项目工具**：`minitxn.server`（含 `--test-failpoint p_after_prepared_before_vote`）、`minitxn.cli`、`minitxn.storage.connection`、`fault_injection.CRASH_EXIT_CODE`。
+- **我自行编写的检查逻辑位置及其作用**：
+  - `ScenarioCluster.read_crash_event()`：验证进程退出码为 `86` 并从原始节点日志解析出同 `tx_id` 的 `TEST_CRASH` 诊断记录；
+  - `verify_s3_participant_crash_before_yes()`：在 A 离线期间检查 `participant-a.db` 的 `PREPARED`/预留与 `coordinator.db` 无 A 投票；重启 A 后轮询收敛并调用 `assert_terminal_invariants()` 校验全部终态不变量。
+
+#### 实际运行与验收
+- **运行环境及 Git 提交**：WSL2 Ubuntu 24.04、Python 3.12.3（`.venv`）、Git 提交 `4b8b3a8`。
+- **本次 request_id / tx_id**：`m4-s3-a-crash-before-yes` / `5d9a0d0894d6474c9ff837740c189613`（初始 PID：`coordinator=65501`, `participant-a=65529`, `participant-b=65551`；A 重启后新 PID：`65593`）。
+- **原始日志、终端输出或截图的位置**：
+  - 节点原始日志：`runs/m4-verify/s3_a_crash_before_yes/logs/{coordinator,participant-a,participant-b}.log`
+  - 结构化汇总证据：`runs/m4-verify/summary.json`（`scenario == "S3"`）
+- **关键观测值及对应证据**：
+  - 崩溃诊断：`{"event": "TEST_CRASH", "node_id": "participant-a", "point": "p_after_prepared_before_vote", "tx_id": "5d9a0d0894d6474c9ff837740c189613"}`（退出码 `86`）
+  - 崩溃期间观测：`a_events_while_crashed = [("PREPARED", "alice")]`（预留行数 `1`）、`votes_while_crashed = {}`、`coord_events_while_crashed = [("PREPARING",""), ("DECIDED_ABORT","participant-a Prepare RPC: UNAVAILABLE"), ("ACK_PENDING","participant-a: UNAVAILABLE"), ("ACK","participant-b")]`
+  - 重启收敛后观测：`coord_events` 追加 `("ACK","participant-a"), ("DONE","")`；`a_events = [("PREPARED","alice"), ("ABORTED","")]`；`b_events = [("ABORTED","tombstone")]`；`decision = DECISION_ABORT, completed = true`，`balances = {"alice": 1000, "bob": 500}`，`reservations = 0`，`applied = false`。
+- **预期与实际的逐项对照**：崩溃边界、A 离线期间的状态、B 写墓碑以及 A 重启后补齐 `ACK` 释放预留收敛为 `ABORTED`，均与运行前预期完全一致。
+- **是否通过及判断依据**：**通过**（脚本退出码 `0`，`[PASS] S3_a_crash_before_yes`）。
+- **若有偏差，排查过程和复跑结果**：无偏差，一次通过。
+
+---
+
+### 场景 4：协调者在发出最终决定前故障（决定未落盘前崩溃 + 2PC 阻塞复现）
+
+#### 运行前的设计
+- **本场景要验证的机制**：2PC 在“协调者收到全员 `YES`、但全局决定尚未落盘前崩溃”时的**固有阻塞现象**与**协调者重启后的保守恢复（`ABORT`）**。
+- **初始数据、配置和请求输入**：独立临时配置 `runs/m4-verify/s4_c_crash_before_decision/cluster.json`；初始余额 `alice = 1000`、`bob = 500`；请求 `request_id = m4-s4-c-crash-before-decision`、`from = alice`、`to = bob`、`amount = 200`。
+- **触发操作**：启动集群时给 `coordinator` 启用 `--test-failpoint c_after_all_yes_before_decision`，通过 `minitxn.cli transfer` 提交转账触发协调者硬退出。
+- **故障节点和精确时机（无故障则填无）**：`coordinator`，精确时机为**已持久化收到双侧 `YES` 投票之后、全局决定（`decision`）落盘之前**（`c_after_all_yes_before_decision`，此时全局决定**尚未落盘**）。
+- **如何确认实际触发到了预定位置**：
+  1. `minitxn.cli transfer` 返回非零且 stderr 含 `UNAVAILABLE`；
+  2. `coordinator` 以退出码 `86` 退出，`coordinator.log` 含 `TEST_CRASH`（`c_after_all_yes_before_decision`）及对应 `tx_id`；
+  3. 检查 `coordinator.db`：`transactions` 中该 `tx_id` 的 `decision IS NULL` 且 `completed == 0`，`events` 严格为 `[("PREPARING",""), ("VOTE_YES","participant-a"), ("VOTE_YES","participant-b")]`（尚无任何 `DECIDED_*` 事件）。
+- **故障观察与重启步骤（如适用）**：
+  1. **故障期间阻塞观察**：在协调者保持离线时，重启 `participant-a` 促使其恢复线程主动周期调用 `GetDecision(tx_id)`，等待 `participant-a.db` 写入 `("BLOCKED", "UNAVAILABLE")` 事件；随后继续观察 `0.5s`，通过 RPC 确认 A 和 B 均保持 `LOCAL_PREPARED`、`reserved_by == tx_id`、余额仍为 `(1000, 500)`，证明参与者没有因超时自行中止；
+  2. **协调者重启与结束等待**：不带故障点重启 `coordinator`（获得新 PID），轮询 `minitxn.cli txn` 直至 `completed == true`，确认协调者按保守恢复策略先落盘 `DECIDED_ABORT` 并通知双侧结束阻塞。
+- **我的预期结果及推导理由**：
+  - 协调者离线期间，A/B 仅凭本地 `PREPARED` 无法区分协调者是否已落盘 `COMMIT`，因此必须保持预留并记录 `BLOCKED(UNAVAILABLE)`；
+  - 协调者重启后发现 `decision IS NULL`，按保守策略先落盘 `DECIDED_ABORT` 并下发 `Abort`，双侧释放预留转为 `ABORTED` 并回 `ACK`，A 的事件日志完整呈现 `PREPARED -> BLOCKED(UNAVAILABLE) -> ABORTED`（清晰记录为何阻塞及何时结束等待），最终余额 `(1000, 500)`。
+- **我要验证的一致性不变量**：
+  1. 故障期间：双侧保持 `LOCAL_PREPARED`、预留持续锁定、无单边提交或单边超时中止；
+  2. 恢复终态：`Coordinator.GetTxn` 为 `DECISION_ABORT` 且 `completed = true`，双侧 `LOCAL_ABORTED` 且 `applied = false`；
+  3. 余额保持 `alice == 1000, bob == 500`（总和 `1500`），两侧 `applied_transactions` 为 `0`、`reservations` 为 `0`。
+
+#### 我写的验证脚本
+- **脚本路径及运行命令**：`scripts/verify_m4_scenarios.py`，运行命令：`.venv/bin/python scripts/verify_m4_scenarios.py`
+- **复用的项目工具**：`minitxn.server`（含 `--test-failpoint c_after_all_yes_before_decision`）、`minitxn.cli`、`minitxn.storage.connection`、`ParticipantStub.GetTxnState` / `GetAccount`。
+- **我自行编写的检查逻辑位置及其作用**：
+  - `verify_s4_coordinator_crash_before_decision()`：先验证协调者崩溃在 `decision IS NULL` 的精确边界；再在协调者离线期间重启 A、等待 `("BLOCKED", "UNAVAILABLE")` 落盘并保持观察窗口断言双侧仍为 `LOCAL_PREPARED` 与预留锁定；最后重启协调者并调用 `assert_terminal_invariants()` 校验保守 `ABORT` 收敛与 `PREPARED -> BLOCKED -> ABORTED` 完整事件链。
+
+#### 实际运行与验收
+- **运行环境及 Git 提交**：WSL2 Ubuntu 24.04、Python 3.12.3（`.venv`）、Git 提交 `4b8b3a8`。
+- **本次 request_id / tx_id**：`m4-s4-c-crash-before-decision` / `edd1aa4d843b407da179e3f6f3356f5d`（初始 PID：`coordinator=65698`, `participant-a=65720`, `participant-b=65742`；故障期间 A 重启 PID：`65785`；恢复时协调者重启 PID：`65807`）。
+- **原始日志、终端输出或截图的位置**：
+  - 节点原始日志：`runs/m4-verify/s4_c_crash_before_decision/logs/{coordinator,participant-a,participant-b}.log`
+  - 结构化汇总证据：`runs/m4-verify/summary.json`（`scenario == "S4"`）
+- **关键观测值及对应证据**：
+  - 崩溃诊断：`{"event": "TEST_CRASH", "node_id": "coordinator", "point": "c_after_all_yes_before_decision", "tx_id": "edd1aa4d843b407da179e3f6f3356f5d"}`（退出码 `86`）
+  - 崩溃瞬间协调者表：`decision = null, completed = 0`，`coord_events_while_crashed = [("PREPARING",""), ("VOTE_YES","participant-a"), ("VOTE_YES","participant-b")]`
+  - 阻塞期间观测：`a_events_while_blocked = [("PREPARED","alice"), ("BLOCKED","UNAVAILABLE")]`，A/B 均保持 `LOCAL_PREPARED`、`reserved_by = edd1aa4d843b407da179e3f6f3356f5d`、余额 `(1000, 500)`（持续观察 `0.5s` 未自行中止）
+  - 重启收敛后观测：`coord_events` 追加 `("DECIDED_ABORT","coordinator restarted before recording a decision"), ("ACK","participant-a"), ("ACK","participant-b"), ("DONE","")`；`a_events = [("PREPARED","alice"), ("BLOCKED","UNAVAILABLE"), ("ABORTED","")]`；`b_events = [("PREPARED","bob"), ("ABORTED","")]`；`decision = DECISION_ABORT, completed = true`，`balances = {"alice": 1000, "bob": 500}`，`reservations = 0`，`applied = false`。
+- **预期与实际的逐项对照**：未落盘决定前崩溃边界、阻塞期间双侧持续持有预留并记录 `BLOCKED(UNAVAILABLE)`、以及协调者重启后落盘 `DECIDED_ABORT` 结束等待，全部与运行前预期逐项吻合。
+- **是否通过及判断依据**：**通过**（脚本退出码 `0`，`[PASS] S4_c_crash_before_decision`）。
+- **若有偏差，排查过程和复跑结果**：无偏差，一次通过。
