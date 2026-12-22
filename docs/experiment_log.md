@@ -1,4 +1,25 @@
-# 实验记录（M1 实测）
+# 实验记录
+
+## M2 实测
+
+在 WSL Ubuntu 24.04、Python 3.12.3 的项目虚拟环境执行：
+
+```bash
+.venv/bin/python -m pytest -v -p no:cacheprovider
+```
+
+结果为 `8 passed in 3.33s`。T01 和 T02 使用三个独立服务进程、临时目录及独立端口。T02 在 B 进程启动时显式传入 `--test-failpoint p_reject_prepare`。测试确认 A 的 `PREPARED` 事件早于 `ABORTED`，协调者记录了 A/YES 和 B/NO，双方均未应用本次转账，且当前事务无预留。后续一笔新转账正常提交，验证了拒绝点只触发一次。另用转账 1200 验证 A 余额不足时 A 投 NO，B 直接接收 Abort 并持久化墓碑，余额保持 (1000, 500)。
+
+另以实际 CLI 执行 `transfer`、`txn` 和两次 `account` 查询。两条路径使用各自的临时数据目录，初始余额均为 (1000, 500)。
+
+| 场景 | 实际投票 | 实际决定及完成状态 | 最终余额 |
+|---|---|---|---|
+| T01 | A YES，B YES | COMMIT，双 ACK，completed=true | (800, 700) |
+| T02 | A YES，B NO，原因含 p_reject_prepare | ABORT，双 ACK，completed=true | (1000, 500) |
+
+这些实验覆盖正常提交和中止。重启后的协议恢复和 ACK 后台重发尚待 M3。
+
+## M1 历史记录
 
 用户当地日期 2026-12-22；运行环境 Linux、Python 3.12.16、gRPC 1.76.0、pytest 8.4.2。
 本记录只证明 M1 基础设施验收，不是 2PC 事务正确性实验。

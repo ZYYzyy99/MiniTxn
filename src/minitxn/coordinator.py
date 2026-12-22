@@ -1,10 +1,167 @@
-"""M1: health RPC only. Generated base methods reject unimplemented protocol RPCs."""
+"""Coordinate a single active two-phase commit transaction."""
+import hashlib
+import json
 import os
+from uuid import uuid4
+
+import grpc
+
 from .generated import txn_pb2 as pb, txn_pb2_grpc as rpc
+from .storage import connection, record_event, write_transaction
+
+RPC_TIMEOUT = 1.0
+DECISIONS = {None: pb.DECISION_PENDING, "COMMIT": pb.DECISION_COMMIT, "ABORT": pb.DECISION_ABORT}
+VOTES = {"YES": pb.VOTE_YES, "NO": pb.VOTE_NO}
+
 
 class Coordinator(rpc.CoordinatorServicer):
-    def __init__(self, node_id):
+    def __init__(self, node_id, db, nodes):
         self.node_id = node_id
+        self.db = db
+        self.nodes = nodes
+        self.owners = {
+            account: participant_id
+            for participant_id, node in nodes.items()
+            for account in node.get("accounts", {})
+        }
 
     def Health(self, request, context):
         return pb.HealthReply(node_id=self.node_id, role="coordinator", pid=os.getpid(), ready=True)
+
+    def SubmitTransfer(self, request, context):
+        if not request.request_id.strip() or request.amount <= 0 or request.from_account == request.to_account:
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, "request ID, positive amount and distinct accounts required")
+        source = self.owners.get(request.from_account)
+        target = self.owners.get(request.to_account)
+        if source is None or target is None or source == target:
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, "accounts must belong to two distinct participants")
+
+        operations = (
+            (source, request.from_account, -request.amount),
+            (target, request.to_account, request.amount),
+        )
+        payload = json.dumps(operations, separators=(",", ":"))
+        payload_hash = hashlib.sha256(payload.encode()).hexdigest()
+
+        with write_transaction(self.db) as db:
+            existing = db.execute(
+                "SELECT tx_id, payload_hash, payload_json FROM transactions WHERE request_id = ?",
+                (request.request_id,),
+            ).fetchone()
+            if existing is not None:
+                if (existing["payload_hash"], existing["payload_json"]) != (payload_hash, payload):
+                    context.abort(grpc.StatusCode.ALREADY_EXISTS, "request_id already used with different transfer")
+                return self._txn_reply(db, existing["tx_id"])
+            if db.execute("SELECT 1 FROM transactions WHERE completed = 0").fetchone():
+                context.abort(grpc.StatusCode.RESOURCE_EXHAUSTED, "another transaction is still active")
+            tx_id = uuid4().hex
+            db.execute(
+                "INSERT INTO transactions(tx_id, request_id, payload_hash, payload_json) VALUES (?, ?, ?, ?)",
+                (tx_id, request.request_id, payload_hash, payload),
+            )
+            record_event(db, tx_id, "PREPARING")
+
+        decision, reason = self._prepare(tx_id, payload_hash, operations)
+        with write_transaction(self.db) as db:
+            db.execute("UPDATE transactions SET decision = ? WHERE tx_id = ?", (decision, tx_id))
+            record_event(db, tx_id, "DECIDED_" + decision, reason)
+
+        self._deliver(tx_id, decision, (source, target))
+        return self.GetTxn(pb.TxnQuery(tx_id=tx_id), context)
+
+    def _prepare(self, tx_id, payload_hash, operations):
+        for node_id, account_id, delta in operations:
+            request = pb.PrepareRequest(tx_id=tx_id, account_id=account_id, delta=delta, payload_hash=payload_hash)
+            try:
+                with grpc.insecure_channel(self.nodes[node_id]["address"]) as channel:
+                    reply = rpc.ParticipantStub(channel).Prepare(request, timeout=RPC_TIMEOUT)
+            except grpc.RpcError as exc:
+                return "ABORT", f"{node_id} Prepare RPC: {exc.code().name}"
+
+            if (reply.vote, reply.state) == (pb.VOTE_YES, pb.LOCAL_PREPARED):
+                vote = "YES"
+            elif (reply.vote, reply.state) == (pb.VOTE_NO, pb.LOCAL_ABORTED):
+                vote = "NO"
+            else:
+                return "ABORT", f"{node_id} returned an invalid Prepare response"
+            with write_transaction(self.db) as db:
+                db.execute("INSERT INTO votes(tx_id, participant_id, vote) VALUES (?, ?, ?)", (tx_id, node_id, vote))
+                record_event(db, tx_id, "VOTE_" + vote, node_id)
+            if vote == "NO":
+                return "ABORT", f"{node_id}: {reply.reason or 'voted NO'}"
+        return "COMMIT", ""
+
+    def _deliver(self, tx_id, decision, participants):
+        request = pb.TxnId(tx_id=tx_id)
+        expected = pb.LOCAL_COMMITTED if decision == "COMMIT" else pb.LOCAL_ABORTED
+        confirmed = 0
+        for node_id in participants:
+            try:
+                with grpc.insecure_channel(self.nodes[node_id]["address"]) as channel:
+                    stub = rpc.ParticipantStub(channel)
+                    send = stub.Commit if decision == "COMMIT" else stub.Abort
+                    reply = send(request, timeout=RPC_TIMEOUT)
+                if reply.ack and reply.state == expected:
+                    with write_transaction(self.db) as db:
+                        db.execute(
+                            "INSERT INTO acknowledgements(tx_id, participant_id, decision) VALUES (?, ?, ?)",
+                            (tx_id, node_id, decision),
+                        )
+                        record_event(db, tx_id, "ACK", node_id)
+                    confirmed += 1
+                    continue
+                reason = reply.reason or "unexpected ACK state"
+            except grpc.RpcError as exc:
+                reason = exc.code().name
+            with write_transaction(self.db) as db:
+                record_event(db, tx_id, "ACK_PENDING", f"{node_id}: {reason}")
+
+        if confirmed == len(participants):
+            with write_transaction(self.db) as db:
+                db.execute("UPDATE transactions SET completed = 1 WHERE tx_id = ?", (tx_id,))
+                record_event(db, tx_id, "DONE")
+
+    def GetTxn(self, request, context):
+        key = request.WhichOneof("key")
+        if key is None or not getattr(request, key):
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, "tx_id or request_id is required")
+        with connection(self.db) as db:
+            db.execute("BEGIN")
+            tx_id = request.tx_id
+            if key == "request_id":
+                row = db.execute("SELECT tx_id FROM transactions WHERE request_id = ?", (request.request_id,)).fetchone()
+                if row is None:
+                    context.abort(grpc.StatusCode.NOT_FOUND, "unknown transaction")
+                tx_id = row["tx_id"]
+            reply = self._txn_reply(db, tx_id)
+        if reply is None:
+            context.abort(grpc.StatusCode.NOT_FOUND, "unknown transaction")
+        return reply
+
+    def GetDecision(self, request, context):
+        with connection(self.db) as db:
+            row = db.execute("SELECT decision FROM transactions WHERE tx_id = ?", (request.tx_id,)).fetchone()
+        decision = pb.DECISION_UNKNOWN if row is None else DECISIONS[row["decision"]]
+        return pb.DecisionReply(tx_id=request.tx_id, decision=decision)
+
+    def _txn_reply(self, db, tx_id):
+        row = db.execute("SELECT decision, completed FROM transactions WHERE tx_id = ?", (tx_id,)).fetchone()
+        if row is None:
+            return None
+        decision = row["decision"]
+        if row["completed"]:
+            status = "COMMITTED" if decision == "COMMIT" else "ABORTED"
+        elif decision:
+            status = decision + "_DECIDED_PENDING_ACK"
+        else:
+            status = "IN_PROGRESS"
+        votes = db.execute("SELECT participant_id, vote FROM votes WHERE tx_id = ?", (tx_id,))
+        acks = db.execute(
+            "SELECT participant_id FROM acknowledgements WHERE tx_id = ? ORDER BY participant_id", (tx_id,),
+        )
+        reason = db.execute("SELECT detail FROM events WHERE tx_id = ? AND event_type = 'DECIDED_ABORT'",
+                            (tx_id,)).fetchone()
+        return pb.TxnReply(tx_id=tx_id, decision=DECISIONS[decision], completed=bool(row["completed"]),
+                           status=status, reason=reason["detail"] if reason else "",
+                           votes={vote["participant_id"]: VOTES[vote["vote"]] for vote in votes},
+                           acknowledgements=[ack["participant_id"] for ack in acks])

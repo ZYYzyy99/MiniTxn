@@ -25,7 +25,7 @@ def main():
                 "--node", node, "--config", args.config, "--data-dir", args.data_dir]))
         while not stopping:
             if any(child.poll() is not None for child in children):
-                print("A node exited; shutting down M1 supervisor.", file=sys.stderr)
+                print("A node exited. Shutting down the cluster.", file=sys.stderr)
                 return 1
             time.sleep(.1)
         return 0

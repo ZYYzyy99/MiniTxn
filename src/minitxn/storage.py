@@ -1,4 +1,4 @@
-"""Per-node SQLite schema and startup. Protocol mutations are deferred to M2/M3."""
+"""Per-node SQLite schema, initialization and transaction helpers."""
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
@@ -86,6 +86,18 @@ def initialize(path: Path, node_id: str, role: str, accounts: dict[str, int]) ->
         except BaseException:
             conn.rollback()
             raise
+
+@contextmanager
+def write_transaction(path: Path):
+    with connection(path) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        yield conn
+
+
+def record_event(conn, tx_id, event_type, detail=""):
+    conn.execute("INSERT INTO events(tx_id, event_type, detail) VALUES (?, ?, ?)",
+                 (tx_id, event_type, detail))
+
 
 def get_account(path: Path, account_id: str):
     with connection(path) as conn:

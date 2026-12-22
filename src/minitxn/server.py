@@ -18,16 +18,19 @@ def main():
     parser.add_argument("--config", default="config/cluster.json")
     parser.add_argument("--data-dir", default="runs/default")
     parser.add_argument("--node", required=True)
+    parser.add_argument("--test-failpoint", choices=["p_reject_prepare"], help=argparse.SUPPRESS)
     args = parser.parse_args()
     nodes = load_config(args.config)
     node = nodes[args.node]
+    if args.test_failpoint and node["role"] != "participant":
+        parser.error("--test-failpoint requires a participant")
     db = Path(args.data_dir).resolve() / (args.node + ".db")
     # Disable SO_REUSEPORT: two instances must not silently share a port.
     server = grpc.server(ThreadPoolExecutor(max_workers=8), options=[("grpc.so_reuseport", 0)])
     if node["role"] == "coordinator":
-        rpc.add_CoordinatorServicer_to_server(Coordinator(args.node), server)
+        rpc.add_CoordinatorServicer_to_server(Coordinator(args.node, db, nodes), server)
     else:
-        rpc.add_ParticipantServicer_to_server(Participant(args.node, db), server)
+        rpc.add_ParticipantServicer_to_server(Participant(args.node, db, args.test_failpoint), server)
     if not server.add_insecure_port(node["address"]):
         raise RuntimeError("cannot bind node")
     initialize(db, args.node, node["role"], node.get("accounts", {}))
