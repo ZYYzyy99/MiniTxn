@@ -1,4 +1,4 @@
-# M3 协议契约
+# MiniTxn 协议契约
 
 设计见 PROJECT_PLAN.md 第 2–6 节，RPC 消息见 proto/txn.proto。协调者持久登记事务后发 Prepare。参与者持久化 PREPARED 和预留后回 YES。协调者持久化唯一全局决定后发送决定。参与者把终态、业务变更和预留释放写入同一个本地事务，提交 SQLite 事务后回 ACK。
 
